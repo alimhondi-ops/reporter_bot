@@ -74,19 +74,6 @@ REPORT_REASONS = {
     '10': ('💊 Drugs', InputReportReasonIllegalDrugs(), 'This content promotes or sells illegal drugs.')
 }
 
-SPAM_TEXTS = [
-    "This channel is repeatedly sending spam and scam messages to users.",
-    "This account is a bot that sends unsolicited promotional messages.",
-    "This group is being used for mass spamming and advertising.",
-    "The content here is fraudulent and attempts to steal user data.",
-    "This channel distributes illegal content and violates ToS.",
-    "Fake account impersonating a real person to scam users.",
-    "Multiple users have reported this account for scam activities.",
-    "This content promotes illegal activities and should be removed.",
-    "Repeated spam messages from this account harm the community.",
-    "This channel is a scam operation targeting innocent people.",
-]
-
 # ============ SUPABASE HELPERS ============
 def sb_get_user(user_id):
     if not supabase: return None
@@ -475,8 +462,6 @@ def main_menu_keyboard(user_id):
 
 def telegram_menu_keyboard(user_id):
     is_owner = sb_is_owner(user_id); is_admin = sb_is_admin(user_id)
-    
-    # دکمه‌های عمومی برای همه
     kb = [
         [Button.inline("🚫 ریپورت کانال/گروه", "tg_report")],
         [Button.inline("📝 ریپورت پست", "tg_report_post"), Button.inline("👤 ریپورت پروفایل", "tg_report_profile")],
@@ -484,30 +469,42 @@ def telegram_menu_keyboard(user_id):
         [Button.inline("📋 ریپورت دستی", "tg_manual_report")],
         [Button.inline("➕ افزودن اکانت", "tg_add_acc")]
     ]
-    
-    # ⭐ دکمه‌های اختصاصی مالک و ادمین
     if is_owner or is_admin:
         kb.append([Button.inline("⭐ اهداف ذخیره‌شده", "tg_targets"), Button.inline("🩺 تست سلامت سشن", "tg_health")])
         kb.append([Button.inline("📁 پروفایل‌های آماده", "tg_presets"), Button.inline("📅 ریپورت زمان‌بندی", "tg_schedule")])
         kb.append([Button.inline("🎲 حالت تصادفی", "tg_random")])
         kb.append([Button.inline("📋 لیست اکانت‌ها", "tg_list_all"), Button.inline("🗑 حذف اکانت", "tg_del_acc")])
-        
     kb.append([Button.inline("🔙 بازگشت", "back_main")])
     return kb
 
+def owner_panel_keyboard(user_id):
+    return [
+        [Button.inline("📊 آمار کلی", "owner_stats"), Button.inline("👥 کاربران", "owner_users")],
+        [Button.inline("💰 پلن‌ها", "owner_plans"), Button.inline("💳 پرداخت‌ها", "owner_payments")],
+        [Button.inline("🎁 دادن اشتراک", "owner_give_sub"), Button.inline("➖ کم اشتراک", "owner_remove_sub")],
+        [Button.inline("➕ افزودن ریپورت", "owner_add_reports"), Button.inline("🗑 کم ریپورت", "owner_remove_reports")],
+        [Button.inline("👤 اطلاعات کاربر", "owner_user_info")],
+        [Button.inline("🚫 بلاک", "em_block"), Button.inline("✅ آنبلاک", "em_unblock")],
+        [Button.inline("📢 پیام همگانی", "em_broadcast"), Button.inline("✉️ پیام کاربر", "em_msg_user")],
+        [Button.inline("💳 شماره کارت", "owner_card"), Button.inline("🎁 هدیه تست", "owner_free_test")],
+        [Button.inline("🔗 تنظیم دعوت", "owner_referral"), Button.inline("📋 ادمین‌ها", "list_admins")],
+        [Button.inline("➕ افزودن ادمین", "add_admin"), Button.inline("👑 افزودن مالک", "add_owner")],
+        [Button.inline("🎫 تیکت‌ها", "owner_tickets"), Button.inline("💾 بکاپ", "owner_backup")],
+        [Button.inline("🗑 حذف ادمین", "owner_remove_admin")],
+        [Button.inline("⏰ ساعت استراحت سیستم", "owner_rest_time")],
+        [Button.inline("🔙 بازگشت", "back_main")]
+    ]
+
 def targets_menu_keyboard(user_id):
     targets = load_saved_targets(user_id)
-    kb = []
-    for t in targets[:10]:
-        kb.append([Button.inline(f"🎯 {t['name']}", f"tg_usetarget_{t['name']}"), Button.inline("🗑", f"tg_deltarget_{t['name']}")])
+    kb = [[Button.inline(f"🎯 {t['name']}", f"tg_usetarget_{t['name']}"), Button.inline("🗑", f"tg_deltarget_{t['name']}")] for t in targets[:10]]
     kb.append([Button.inline("➕ افزودن هدف جدید", "tg_addtarget")])
     kb.append([Button.inline("🔙 بازگشت", "menu_telegram")])
     return kb
 
 def presets_menu_keyboard(user_id):
     presets = load_presets(user_id)
-    kb = []
-    for key, p in presets.items(): kb.append([Button.inline(p["name"], f"tg_usepreset_{key}")])
+    kb = [[Button.inline(p["name"], f"tg_usepreset_{key}")] for key, p in presets.items()]
     kb.append([Button.inline("➕ ساخت پروفایل جدید", "tg_addpreset")])
     kb.append([Button.inline("🔙 بازگشت", "menu_telegram")])
     return kb
@@ -537,24 +534,6 @@ def support_menu_keyboard(lang): return [[Button.inline("✍️ ارسال پی�
 def back_to_owner_keyboard(lang): return [[Button.inline("🔙 بازگشت", "owner_panel")]]
 def gen_op_id(): return str(random.randint(100000, 999999))
 
-def owner_panel_keyboard(user_id):
-    return [
-        [Button.inline("📊 آمار کلی", "owner_stats"), Button.inline("👥 کاربران", "owner_users")],
-        [Button.inline("💰 پلن‌ها", "owner_plans"), Button.inline("💳 پرداخت‌ها", "owner_payments")],
-        [Button.inline("🎁 دادن اشتراک", "owner_give_sub"), Button.inline("➖ کم اشتراک", "owner_remove_sub")],
-        [Button.inline("➕ افزودن ریپورت", "owner_add_reports"), Button.inline("🗑 کم ریپورت", "owner_remove_reports")],
-        [Button.inline("👤 اطلاعات کاربر", "owner_user_info")],
-        [Button.inline("🚫 بلاک", "em_block"), Button.inline("✅ آنبلاک", "em_unblock")],
-        [Button.inline("📢 پیام همگانی", "em_broadcast"), Button.inline("✉️ پیام کاربر", "em_msg_user")],
-        [Button.inline("💳 شماره کارت", "owner_card"), Button.inline("🎁 هدیه تست", "owner_free_test")],
-        [Button.inline("🔗 تنظیم دعوت", "owner_referral"), Button.inline("📋 ادمین‌ها", "list_admins")],
-        [Button.inline("➕ افزودن ادمین", "add_admin"), Button.inline("👑 افزودن مالک", "add_owner")],
-        [Button.inline("🎫 تیکت‌ها", "owner_tickets"), Button.inline("💾 بکاپ", "owner_backup")],
-        [Button.inline("🗑 حذف ادمین", "owner_remove_admin")],
-        [Button.inline("⏰ ساعت استراحت سیستم", "owner_rest_time")],
-        [Button.inline("🔙 بازگشت", "back_main")]
-    ]
-
 def plans_keyboard(user_id):
     plans = sb_get_plans() if 'sb_get_plans' in globals() else []
     kb = []
@@ -581,6 +560,16 @@ async def start_handler(event):
     if sb_is_blocked(user_id): await event.reply("🚫 شما بلاک هستید"); return
     user = sb_get_user(user_id)
     if not user: await event.reply("❌ خطا"); return
+    
+    # ذخیره اطلاعات پروفایل تلگرام کاربر در دیتابیس
+    sender = await event.get_sender()
+    profile_updates = {}
+    if sender:
+        if sender.first_name: profile_updates["first_name"] = sender.first_name
+        if sender.last_name: profile_updates["last_name"] = sender.last_name
+        if sender.username: profile_updates["username"] = sender.username
+    if profile_updates: sb_update_user(user_id, profile_updates)
+
     text = event.text or ""
     if "ref_" in text:
         try:
@@ -893,7 +882,96 @@ async def callback_handler(event):
         else: st["step"] = "target"; await event.edit("🔗 هدف:")
         return
 
+    # ===== 👥 بخش مدیریت کاربران (پنل مالک) =====
+    if data.startswith("owner_users_"):
+        if not sb_is_owner(user_id): return
+        page = int(data.replace("owner_users_", ""))
+        users = sb_get_all_users(page, 10)
+        if not users and page > 0:
+            await event.answer("صفحه آخر بود", alert=True); return
+        text = f"👥 لیست کاربران (صفحه {page+1}):\n\n"
+        kb = []
+        for u in users:
+            name = (u.get("first_name") or "") + " " + (u.get("last_name") or "")
+            name = name.strip() or "بدون نام"
+            uname = f"@{u.get('username')}" if u.get("username") else "ندارد"
+            st = "🚫" if u.get("is_blocked") else "✅"
+            text += f"{st} {name} | {uname} | {u['user_id']}\n"
+            kb.append([Button.inline(f"👤 {name} ({u['user_id']})", f"owner_viewuser_{u['user_id']}")])
+        
+        nav = []
+        if page > 0: nav.append(Button.inline("⬅️ قبلی", f"owner_users_{page-1}"))
+        if len(users) == 10: nav.append(Button.inline("بعدی ➡️", f"owner_users_{page+1}"))
+        if nav: kb.append(nav)
+        kb.append([Button.inline("🔙 بازگشت", "owner_panel")])
+        
+        try: await event.edit(text[:4000], buttons=kb)
+        except: 
+            text_short = text[:1500] + "\n..."
+            await event.edit(text_short, buttons=kb)
+        return
+
+    if data.startswith("owner_viewuser_"):
+        if not sb_is_owner(user_id): return
+        target_uid = int(data.replace("owner_viewuser_", ""))
+        u = sb_get_user(target_uid)
+        if not u: await event.answer("کاربر پیدا نشد", alert=True); return
+        
+        # گرفتن اطلاعات واقعی از تلگرام
+        real_name = "نامشخص"
+        real_uname = "-"
+        try:
+            ent = await event.client.get_entity(target_uid)
+            if ent:
+                real_name = (ent.first_name or "") + " " + (ent.last_name or "")
+                real_name = real_name.strip() or "بدون نام"
+                if ent.username: real_uname = f"@{ent.username}"
+        except: pass
+
+        name_db = (u.get("first_name") or "") + " " + (u.get("last_name") or "")
+        uname_db = f"@{u.get('username')}" if u.get("username") else "-"
+
+        text = (f"👤 اطلاعات کاربر\n\n"
+                f"📛 نام در تلگرام: {real_name}\n"
+                f"🔗 یوزرنیم: {real_uname}\n"
+                f"🆔 آیدی عددی: `{target_uid}`\n"
+                f"📛 نام در دیتابیس: {name_db.strip() or '-'}\n"
+                f"🔗 یوزر دیتابیس: {uname_db}\n\n"
+                f"🚫 وضعیت: {'بلاک' if u.get('is_blocked') else 'آزاد'}\n"
+                f"👑 نقش: {u.get('role', 'user')}\n"
+                f"🏆 سطح: {u.get('level', 1)} (XP: {u.get('xp', 0)})\n"
+                f"🎁 تست: {u.get('free_reports_left', 0)}\n"
+                f"🎁 هدیه: {u.get('bonus_reports', 0)}\n"
+                f"💳 اشتراک: {u.get('subscription_reports_left', 0)}\n"
+                f"📊 کل ریپورت زده: {u.get('total_reports_used', 0)}\n"
+                f"👥 دعوت‌ها: {u.get('referral_count', 0)}")
+
+        kb = [
+            [Button.inline("✅ ارسال پیام", f"em_msg_{target_uid}"), Button.inline("🎁 دادن ریپورت", f"admin_add_rep_{target_uid}")],
+            [Button.inline("🚫 بلاک" if not u.get('is_blocked') else "✅ آنبلاک", f"admin_toggle_block_{target_uid}")],
+            [Button.inline("🔙 بازگشت", "owner_users_0")]
+        ]
+        await event.edit(text, buttons=kb)
+        return
+
+    if data.startswith("admin_toggle_block_"):
+        if not sb_is_owner(user_id): return
+        target_uid = int(data.replace("admin_toggle_block_", ""))
+        u = sb_get_user(target_uid)
+        if u:
+            new_state = not u.get("is_blocked", False)
+            sb_update_user(target_uid, {"is_blocked": new_state})
+            await event.answer("✅ انجام شد", alert=True)
+            # Refresh the view
+            await callback_handler(event)
+        return
+
     # OWNER CALLBACK
+    if data == "owner_users":
+        if not sb_is_owner(user_id): return
+        await callback_handler(await event.client.send_message(user_id, "/dummy", buttons=None)) # Dummy to trigger owner_users_0
+        return
+
     if data.startswith("owner_") or data.startswith("em_") or data.startswith("add_") or data.startswith("list_") or data.startswith("adm_"):
         await owner_callback(event, data, user_id, lang); return
     await event.answer("")
@@ -903,6 +981,28 @@ async def owner_callback(event, data, user_id, lang):
     if data == "owner_panel":
         if not sb_is_owner(user_id): await event.answer("⛔", alert=True); return
         await event.edit("👑 پنل مالک", buttons=owner_panel_keyboard(user_id)); return
+    
+    if data == "owner_users":
+        await event.edit("👥 در حال بارگذاری لیست...")
+        page = 0
+        users = sb_get_all_users(page, 10)
+        if not users: await event.edit("📭 کاربری نیست", buttons=back_to_owner_keyboard(lang)); return
+        text = f"👥 لیست کاربران (صفحه {page+1}):\n\n"
+        kb = []
+        for u in users:
+            name = (u.get("first_name") or "") + " " + (u.get("last_name") or "")
+            name = name.strip() or "بدون نام"
+            uname = f"@{u.get('username')}" if u.get("username") else "ندارد"
+            st = "🚫" if u.get("is_blocked") else "✅"
+            text += f"{st} {name} | {uname} | {u['user_id']}\n"
+            kb.append([Button.inline(f"👤 {name} ({u['user_id']})", f"owner_viewuser_{u['user_id']}")])
+        nav = [Button.inline("بعدی ➡️", f"owner_users_1")]
+        kb.append(nav)
+        kb.append([Button.inline("🔙 بازگشت", "owner_panel")])
+        try: await event.edit(text[:4000], buttons=kb)
+        except: await event.edit(text[:1500], buttons=kb)
+        return
+
     if data == "owner_stats":
         if not sb_is_owner(user_id): return
         st = sb_get_stats() if 'sb_get_stats' in globals() else {}
@@ -977,6 +1077,19 @@ async def owner_callback(event, data, user_id, lang):
             except: pass
         USER_STATE.pop(user_id, None); await event.edit("✅", buttons=back_to_owner_keyboard(lang)); return
     
+    # ⭐ دکمه‌های اضافه شده برای دادن ریپورت به کاربر
+    if data.startswith("admin_add_rep_"):
+        if not sb_is_owner(user_id): return
+        target = int(data.replace("admin_add_rep_", ""))
+        USER_STATE[user_id] = {"action": "give_sub", "step": "amount", "target_user": target}
+        await event.edit("📊 چه تعداد ریپورت بهش بدیم؟"); return
+        
+    if data.startswith("em_msg_"):
+        if not sb_is_owner(user_id): return
+        target = int(data.replace("em_msg_", ""))
+        USER_STATE[user_id] = {"action": "msg_user", "step": "text", "target": target}
+        await event.edit(f"✉️ متن پیام برای {target}:"); return
+
     if data.startswith("em_"): await email_callback(event, data, user_id, lang); return
     await event.answer("")
 
@@ -1033,18 +1146,7 @@ async def message_handler(event):
 
     action = state.get("action")
     
-    if action in ["give_sub", "remove_sub", "add_reports", "remove_reports", "user_info"]:
-        if state.get("step") == "user_id":
-            if not text.isdigit(): await event.reply("❌ عدد"); return
-            state["target_user"] = int(text)
-            if action == "user_info":
-                u = sb_get_user(int(text))
-                if not u: await event.reply("❌ پیدا نشد"); USER_STATE.pop(user_id, None); return
-                text_info = (f"👤 کاربر {text}\n\n🎁 تست: {u.get('free_reports_left', 0)}\n🎁 هدیه: {u.get('bonus_reports', 0)}\n💳 اشتراک: {u.get('subscription_reports_left', 0)}\n📊 استفاده: {u.get('total_reports_used', 0)}\n🚫 بلاک: {u.get('is_blocked', False)}\n👑 نقش: {u.get('role', 'user')}\n⚡ XP: {u.get('xp', 0)}\n🏆 سطح: {u.get('level', 1)}")
-                await event.reply(text_info, buttons=[[Button.inline("🔙", "owner_panel")]])
-                USER_STATE.pop(user_id, None); return
-            else: state["step"] = "amount"; await event.reply("📊 تعداد:")
-            return
+    if action in ["give_sub", "remove_sub", "add_reports", "remove_reports"]:
         if state.get("step") == "amount":
             try: amount = int(text)
             except: await event.reply("❌"); return
@@ -1052,16 +1154,7 @@ async def message_handler(event):
             if not u: await event.reply("❌"); USER_STATE.pop(user_id, None); return
             if action == "give_sub":
                 cur = u.get("subscription_reports_left", 0) or 0; sb_update_user(target, {"subscription_reports_left": cur + amount})
-                await event.reply(f"✅ {amount} اشتراک به {target}"); try: await event.client.send_message(target, f"🎉 {amount} ریپورت اشتراک گرفتی!")
-                except: pass
-            elif action == "remove_sub":
-                cur = u.get("subscription_reports_left", 0) or 0; sb_update_user(target, {"subscription_reports_left": max(0, cur - amount)}); await event.reply(f"✅ کم شد")
-            elif action == "add_reports":
-                cur = u.get("bonus_reports", 0) or 0; sb_update_user(target, {"bonus_reports": cur + amount})
-                await event.reply(f"✅ {amount} هدیه"); try: await event.client.send_message(target, f"🎁 {amount} ریپورت هدیه گرفتی!")
-                except: pass
-            elif action == "remove_reports":
-                cur = u.get("bonus_reports", 0) or 0; sb_update_user(target, {"bonus_reports": max(0, cur - amount)}); await event.reply(f"✅ کم شد")
+                await event.reply(f"✅ {amount} اشتراک به {target}")
             USER_STATE.pop(user_id, None); return
 
     if state.get("section") == "support" and state.get("step") == "waiting_message":
