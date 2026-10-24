@@ -177,6 +177,25 @@ def check_cooldown(user_id):
         return int(remaining), cooldown_end
     return 0, None
 
+def sb_get_all_users():
+    if not supabase: return []
+    try:
+        res = supabase.table("users").select("*").order("user_id", desc=True).execute()
+        return res.data or []
+    except Exception as e:
+        logger.error(f"sb_get_all_users error: {e}")
+        return []
+
+def sb_get_stats():
+    if not supabase: return {}
+    try:
+        u = supabase.table("users").select("user_id", count="exact").execute()
+        a = supabase.table("admins").select("user_id", count="exact").execute()
+        s = supabase.table("subscriptions").select("id", count="exact").execute()
+        p = supabase.table("payments").select("id", count="exact").eq("status", "approved").execute()
+        return {"users": u.count or 0, "admins": a.count or 0, "subscriptions": s.count or 0, "approved_payments": p.count or 0}
+    except: return {"users": 0, "admins": 0, "subscriptions": 0, "approved_payments": 0}
+
 # ---- XP / Level ----
 LEVELS = [
     (1, 0, "🌱 تازه‌کار", ""),
@@ -546,15 +565,6 @@ def admin_duration_keyboard(lang):
 def support_menu_keyboard(lang): return [[Button.inline("✍️ ارسال پیام", "support_new")], [Button.inline("🔙 بازگشت", "back_main")]]
 def back_to_owner_keyboard(lang): return [[Button.inline("🔙 بازگشت", "owner_panel")]]
 def gen_op_id(): return str(random.randint(100000, 999999))
-
-def plans_keyboard(user_id):
-    plans = sb_get_plans() if 'sb_get_plans' in globals() else []
-    kb = []
-    if not plans: kb.append([Button.inline("❌ پلنی نیست", "noop")])
-    else:
-        for p in plans: kb.append([Button.inline(f"{p['name']} | {p['price']:,}ت | {p['reports']} | {p['duration_days']}روز", f"buy_plan_{p['id']}")])
-    kb.append([Button.inline("🔙 بازگشت", "back_main")])
-    return kb
 
 def email_menu_keyboard(user_id):
     return [
@@ -1179,7 +1189,6 @@ async def message_handler(event):
                 USER_STATE.pop(user_id, None)
                 await event.reply("✅ کاربر پیدا شد")
                 
-                # ساخت یک FakeEvent برای فراخوانی مستقیم owner_callback
                 class FakeEvent:
                     def __init__(self, client): self.client = client
                     async def edit(self, text, buttons=None): await event.reply(text, buttons=buttons)
