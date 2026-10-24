@@ -53,6 +53,8 @@ handler.setFormatter(formatter)
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 logger.addHandler(handler)
+# رفع باگ: جلوگیری از تکرار لاگ
+logger.propagate = False
 
 try:
     supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
@@ -196,7 +198,7 @@ def sb_get_stats():
         return {"users": u.count or 0, "admins": a.count or 0, "subscriptions": s.count or 0, "approved_payments": p.count or 0}
     except: return {"users": 0, "admins": 0, "subscriptions": 0, "approved_payments": 0}
 
-# ---- XP / Level ----
+# ============ XP / Level ============
 LEVELS = [
     (1, 0, "🌱 تازه‌کار", ""),
     (2, 100, "🥉 مبتدی", "🔓 ریپورت گروهی"),
@@ -575,6 +577,17 @@ def email_menu_keyboard(user_id):
         [Button.inline("🔙 بازگشت", "back_main")]
     ]
 
+def plans_keyboard(user_id):
+    kb = []
+    if supabase:
+        try:
+            res = supabase.table("plans").select("*").eq("is_active", True).execute()
+            for p in (res.data or []):
+                kb.append([Button.inline(f"{p['name']} - {p['price']:,}ت", f"buy_plan_{p['id']}")])
+        except: pass
+    kb.append([Button.inline("🔙", "back_main")])
+    return kb
+
 # ============ START HANDLER ============
 async def start_handler(event):
     global BOT_CLIENT
@@ -702,7 +715,7 @@ async def callback_handler(event):
         return
 
     if data == "my_stats":
-        stats = sb_get_user_reports_stats(user_id) if 'sb_get_user_reports_stats' in globals() else {"total_success":0,"total_fail":0,"total_reports":0}
+        stats = sb_get_user_reports_stats(user_id)
         text = (f"📊 آمار شما\n\n✅ موفق: {stats['total_success']}\n❌ ناموفق: {stats['total_fail']}\n📋 عملیات: {stats['total_reports']}")
         await event.edit(text, buttons=[[Button.inline("🔙", "back_main")]]); return
 
@@ -806,7 +819,8 @@ async def callback_handler(event):
         if not p: await event.answer("❌", alert=True); return
         sess = get_user_sessions(user_id)
         if not sess: await event.answer("❌ سشنی نیست", alert=True); return
-        USER_STATE[user_id] = {"section": "telegram", "type": "report", "step": "target", "sessions": sess, "preset": p, "count_per_account": p["count_per_account"], "delay_seconds": min(10, max(1, p["delay"]//10))}
+        USER_STATE[user_id] = {"section": "telegram", "type": "report", "step": "target", "sessions": sess, "preset": p,
+                               "count_per_account": p["count_per_account"], "delay_seconds": 3}
         await event.edit(f"📁 پروفایل: {p['name']}\n\n🔗 هدف:"); return
     if data == "tg_addpreset":
         if not (sb_is_owner(user_id) or sb_is_admin(user_id)): await event.answer("⛔", alert=True); return
@@ -844,9 +858,12 @@ async def callback_handler(event):
     if data in ["tg_report", "tg_report_post", "tg_report_profile", "tg_report_bot", "tg_report_account", "tg_manual_report"]:
         is_rest, rest_time = check_global_rest_time()
         if is_rest and not sb_is_owner(user_id) and not sb_is_admin(user_id):
-            custom_msg = sb_get_setting("rest_time_msg", "سلام کاربر گرامی به دلیل ریپورت های انبوه کاربران ربات در حال استراحت است مثلا از ساعت 2 میتوانید ریپورت های خود را شروع کنید")
-            await event.answer(custom_msg, alert=True)
+            custom_msg = sb_get_setting("rest_time_msg", "").strip() or "⏰ ربات در حال استراحت است"
+            await event.answer(custom_msg[:200], alert=True)
             return
+
+        if ACTIVE_OPERATIONS.get(user_id, False):
+            await event.answer("⛔ یک عملیات در حال اجراست", alert=True); return
 
         remaining, _ = check_cooldown(user_id)
         if remaining > 0: await event.answer(f"⏱ {remaining//60}د {remaining%60}ث صبر کن", alert=True); return
@@ -976,7 +993,11 @@ async def callback_handler(event):
             [Button.inline("🚫 بلاک" if not u.get('is_blocked') else "✅ آنبلاک", f"admin_toggle_block_{target_uid}")],
             [Button.inline("🔙 بازگشت به لیست", "owner_users_page_0")]
         ]
-        await event.edit(text, buttons=kb)
+        try:
+            await event.edit(text, buttons=kb)
+        except:
+            try: await event.reply(text, buttons=kb)
+            except: pass
         return
 
     if data.startswith("admin_toggle_block_"):
@@ -987,7 +1008,8 @@ async def callback_handler(event):
             new_state = not u.get("is_blocked", False)
             sb_update_user(target_uid, {"is_blocked": new_state})
             await event.answer("✅ انجام شد", alert=True)
-            await owner_callback(event, f"owner_viewuser_{target_uid}", user_id, lang)
+            try: await owner_callback(event, f"owner_viewuser_{target_uid}", user_id, lang)
+            except Exception as e: logger.error(f"toggle view error: {e}")
         return
 
     if data.startswith("admin_add_rep_"):
@@ -1014,37 +1036,12 @@ async def owner_callback(event, data, user_id, lang):
         await event.edit("👑 پنل مالک", buttons=owner_panel_keyboard(user_id)); return
     
     if data == "owner_users":
-        await event.edit("👥 در حال بارگذاری لیست...")
-        page = 0
-        users = sb_get_all_users()
-        if not users: await event.edit("📭 کاربری نیست", buttons=back_to_owner_keyboard(lang)); return
-        
-        per_page = 10
-        page_users = users[:per_page]
-        
-        text = f"👥 لیست کاربران (کل: {len(users)} | صفحه 1):\n\n"
-        kb = []
-        for u in page_users:
-            name = (u.get("first_name") or "") + " " + (u.get("last_name") or "")
-            name = name.strip() or "بدون نام"
-            st = "🚫" if u.get("is_blocked") else "✅"
-            text += f"{st} {name} | `{u['user_id']}`\n"
-            kb.append([Button.inline(f"👤 {name}", f"owner_viewuser_{u['user_id']}")])
-        
-        nav = []
-        if len(users) > per_page: nav.append(Button.inline("بعدی ➡️", f"owner_users_page_1"))
-        if nav: kb.append(nav)
-        
-        kb.append([Button.inline("🔎 جستجوی کاربر", "owner_search_user")])
-        kb.append([Button.inline("🔙 بازگشت", "owner_panel")])
-        
-        try: await event.edit(text[:4000], buttons=kb)
-        except: await event.edit(text[:1500], buttons=kb)
-        return
+        if not sb_is_owner(user_id): return
+        await owner_callback(event, "owner_users_page_0", user_id, lang); return
 
     if data == "owner_stats":
         if not sb_is_owner(user_id): return
-        st = sb_get_stats() if 'sb_get_stats' in globals() else {}
+        st = sb_get_stats()
         text = (f"📊 آمار\n\n👥 کاربران: {st.get('users', 0)}\n📋 ادمین‌ها: {st.get('admins', 0)}\n📱 سشن‌ها: {len(get_all_sessions())}\n📅 زمان‌بندی: {len([o for o in load_scheduled_ops() if o['status']=='pending'])}")
         await event.edit(text, buttons=back_to_owner_keyboard(lang)); return
     if data == "em_block":
@@ -1065,7 +1062,82 @@ async def owner_callback(event, data, user_id, lang):
     if data == "add_owner":
         if not sb_is_owner(user_id): return
         USER_STATE[user_id] = {"action": "add_owner", "step": "waiting_user_id"}; await event.edit("👑 آیدی:"); return
-    
+    if data == "owner_card":
+        if not sb_is_owner(user_id): return
+        USER_STATE[user_id] = {"action": "set_card", "step": "number"}; await event.edit("💳 شماره کارت:"); return
+    if data == "owner_free_test":
+        if not sb_is_owner(user_id): return
+        USER_STATE[user_id] = {"action": "set_free_test", "step": "waiting"}; await event.edit("🎁 تعداد تست رایگان:"); return
+    if data == "owner_referral":
+        if not sb_is_owner(user_id): return
+        USER_STATE[user_id] = {"action": "set_referral", "step": "count"}; await event.edit("🔗 تعداد دعوت برای جایزه:"); return    if data == "owner_plans":
+        if not sb_is_owner(user_id): return
+        USER_STATE[user_id] = {"action": "add_plan", "step": "name"}; await event.edit("📝 اسم پلن:"); return
+    if data == "owner_give_sub":
+        if not sb_is_owner(user_id): return
+        USER_STATE[user_id] = {"action": "give_sub", "step": "user_id"}; await event.edit("👤 آیدی کاربر:"); return
+    if data == "owner_remove_sub":
+        if not sb_is_owner(user_id): return
+        USER_STATE[user_id] = {"action": "remove_sub", "step": "user_id"}; await event.edit("👤 آیدی کاربر:"); return
+    if data == "owner_add_reports":
+        if not sb_is_owner(user_id): return
+        USER_STATE[user_id] = {"action": "add_reports", "step": "user_id"}; await event.edit("👤 آیدی کاربر:"); return
+    if data == "owner_remove_reports":
+        if not sb_is_owner(user_id): return
+        USER_STATE[user_id] = {"action": "remove_reports", "step": "user_id"}; await event.edit("👤 آیدی کاربر:"); return
+    if data == "owner_user_info":
+        if not sb_is_owner(user_id): return
+        USER_STATE[user_id] = {"action": "search_user", "step": "waiting"}; await event.edit("🆔 آیدی کاربر:"); return
+    if data == "owner_payments":
+        if not sb_is_owner(user_id): return
+        if supabase:
+            try:
+                res = supabase.table("payments").select("*").eq("status", "pending").execute()
+                p = res.data or []
+                text = f"💳 پرداخت‌های در انتظار ({len(p)}):\n\n"
+                kb = []
+                for x in p[:10]:
+                    text += f"• {x['user_id']} - {x['amount']:,}ت\n"
+                    kb.append([Button.inline(f"✅ تایید {x['user_id']}", f"pay_approve_{x['id']}"), Button.inline("❌", f"pay_reject_{x['id']}")])
+                kb.append([Button.inline("🔙", "owner_panel")])
+                await event.edit(text[:4000], buttons=kb)
+            except Exception as e:
+                await event.edit(f"❌ {e}", buttons=back_to_owner_keyboard(lang))
+        return
+    if data == "owner_tickets":
+        if not sb_is_owner(user_id): return
+        if supabase:
+            try:
+                res = supabase.table("tickets").select("*").eq("status", "open").execute()
+                t = res.data or []
+                text = f"🎫 تیکت‌های باز ({len(t)}):\n\n"
+                for x in t[:10]: text += f"• {x['user_id']}: {x['message'][:50]}\n"
+                await event.edit(text[:4000], buttons=back_to_owner_keyboard(lang))
+            except Exception as e:
+                await event.edit(f"❌ {e}", buttons=back_to_owner_keyboard(lang))
+        return
+    if data == "owner_backup":
+        if not sb_is_owner(user_id): return
+        try:
+            await event.client.send_file(user_id, DATA_FILE, caption="💾 بکاپ")
+        except Exception as e: await event.answer(f"❌ {e}", alert=True)
+        return
+    if data == "list_admins":
+        if not sb_is_owner(user_id): return
+        if supabase:
+            try:
+                res = supabase.table("admins").select("*").execute()
+                a = res.data or []
+                text = f"📋 ادمین‌ها ({len(a)}):\n\n"
+                for x in a[:20]: text += f"• {x['user_id']} → {x.get('expires_at', '?')}\n"
+                await event.edit(text[:4000], buttons=back_to_owner_keyboard(lang))
+            except: pass
+        return
+    if data == "owner_remove_admin":
+        if not sb_is_owner(user_id): return
+        USER_STATE[user_id] = {"action": "remove_admin", "step": "waiting_user_id"}
+        await event.edit("🆔 آیدی ادمین برای حذف:"); return
+
     if data == "owner_rest_time":
         if not sb_is_owner(user_id): return
         enabled = sb_get_setting("rest_time_enabled", "0")
@@ -1093,24 +1165,50 @@ async def owner_callback(event, data, user_id, lang):
     if data == "owner_rest_start":
         if not sb_is_owner(user_id): return
         USER_STATE[user_id] = {"action": "set_rest_start", "step": "waiting"}
-        await event.edit("⏱ ساعت شروع رو بفرست (مثلاً `12:00`):", parse_mode=None); return
+        await event.edit("⏱ ساعت شروع رو بفرست (مثلاً 12:00):"); return
 
     if data == "owner_rest_end":
         if not sb_is_owner(user_id): return
         USER_STATE[user_id] = {"action": "set_rest_end", "step": "waiting"}
-        await event.edit("⏱ ساعت پایان رو بفرست (مثلاً `14:00`):", parse_mode=None); return
+        await event.edit("⏱ ساعت پایان رو بفرست (مثلاً 14:00):"); return
 
     if data == "owner_rest_msg":
         if not sb_is_owner(user_id): return
         USER_STATE[user_id] = {"action": "set_rest_msg", "step": "waiting"}
         await event.edit("✍️ متن پیام رو بفرست:"); return
 
+    if data.startswith("pay_approve_") or data.startswith("pay_reject_"):
+        if not sb_is_owner(user_id): return
+        try:
+            pay_id = int(data.split("_")[-1])
+            new_status = "approved" if data.startswith("pay_approve_") else "rejected"
+            if supabase:
+                res = supabase.table("payments").select("*").eq("id", pay_id).execute()
+                if res.data:
+                    p = res.data[0]
+                    supabase.table("payments").update({"status": new_status}).eq("id", pay_id).execute()
+                    if new_status == "approved":
+                        pr = supabase.table("plans").select("*").eq("id", p["plan_id"]).execute()
+                        if pr.data:
+                            plan = pr.data[0]
+                            u = sb_get_user(p["user_id"])
+                            if u:
+                                sb_update_user(p["user_id"], {
+                                    "subscription_reports_left": (u.get("subscription_reports_left") or 0) + plan["reports"]
+                                })
+                                try: await event.client.send_message(p["user_id"], f"✅ پرداخت تایید شد! {plan['reports']} ریپورت اضافه شد.")
+                                except: pass
+            await event.answer("✅", alert=True)
+            await owner_callback(event, "owner_payments", user_id, lang)
+        except Exception as e: await event.answer(f"❌ {e}", alert=True)
+        return
+
     if data.startswith("adm_"):
         st = USER_STATE.get(user_id, {})
         if st.get("action") != "add_admin" or st.get("step") != "duration": return
         dur_map = {"adm_1h": 1/24, "adm_1d": 1, "adm_1w": 7, "adm_1m": 30, "adm_3m": 90, "adm_6m": 180, "adm_1y": 365}
         days = dur_map.get(data); target = st.get("target_user")
-        if target and days and 'sb_add_admin' in globals() and sb_add_admin(target, days):
+        if target and days and sb_add_admin(target, days):
             await event.answer("✅", alert=True)
             try: await event.client.send_message(target, "🎉 ادمین شدی!")
             except: pass
@@ -1178,10 +1276,11 @@ async def message_handler(event):
             target_uid = int(text)
         else:
             clean_text = text.replace("@", "")
-            try:
-                res = supabase.table("users").select("user_id").eq("username", clean_text).execute()
-                if res.data: target_uid = res.data[0]["user_id"]
-            except: pass
+            if supabase:
+                try:
+                    res = supabase.table("users").select("user_id").eq("username", clean_text).execute()
+                    if res.data: target_uid = res.data[0]["user_id"]
+                except: pass
             
         if target_uid:
             u = sb_get_user(target_uid)
@@ -1190,28 +1289,50 @@ async def message_handler(event):
                 await event.reply("✅ کاربر پیدا شد")
                 
                 class FakeEvent:
-                    def __init__(self, client): self.client = client
-                    async def edit(self, text, buttons=None): await event.reply(text, buttons=buttons)
-                    async def answer(self, text="", alert=False): pass
-                await owner_callback(FakeEvent(event.client), f"owner_viewuser_{target_uid}", user_id, lang)
+                    def __init__(self, client, real_event): self.client = client; self._ev = real_event
+                    async def edit(self, t, buttons=None): await self._ev.reply(t, buttons=buttons)
+                    async def reply(self, t, buttons=None): await self._ev.reply(t, buttons=buttons)
+                    async def answer(self, t="", alert=False): pass
+                await owner_callback(FakeEvent(event.client, event), f"owner_viewuser_{target_uid}", user_id, lang)
                 return
         await event.reply("❌ کاربر پیدا نشد! دوباره تلاش کن.", buttons=back_to_owner_keyboard(lang))
         USER_STATE.pop(user_id, None)
         return
 
     if action in ["give_sub", "remove_sub", "add_reports", "remove_reports"]:
-        if state.get("step") == "amount":
+        step = state.get("step")
+        target = state.get("target_user")
+        if step == "user_id":
+            if not text.isdigit(): await event.reply("❌ آیدی عددی وارد کن"); return
+            state["target_user"] = int(text); state["step"] = "amount"
+            USER_STATE[user_id] = state
+            await event.reply("📊 چه تعداد؟"); return
+        if step == "amount":
             try: amount = int(text)
-            except: await event.reply("❌"); return
-            target = state["target_user"]; u = sb_get_user(target)
-            if not u: await event.reply("❌"); USER_STATE.pop(user_id, None); return
-            if action == "give_sub":
-                cur = u.get("subscription_reports_left", 0) or 0; sb_update_user(target, {"subscription_reports_left": cur + amount})
-                await event.reply(f"✅ {amount} اشتراک به {target}")
+            except: await event.reply("❌ عدد وارد کن"); return
+            if not target: await event.reply("❌"); USER_STATE.pop(user_id, None); return
+            u = sb_get_user(target)
+            if not u: await event.reply("❌ کاربر نیست"); USER_STATE.pop(user_id, None); return
+            if action in ("give_sub", "add_reports"):
+                cur = u.get("bonus_reports", 0) or 0
+                sb_update_user(target, {"bonus_reports": cur + amount})
+                await event.reply(f"✅ {amount} ریپورت به {target} اضافه شد")
+            else:
+                cur = u.get("bonus_reports", 0) or 0
+                sb_update_user(target, {"bonus_reports": max(0, cur - amount)})
+                await event.reply(f"✅ {amount} ریپورت از {target} کم شد")
             USER_STATE.pop(user_id, None); return
 
+    if action == "remove_admin":
+        if text.isdigit() and supabase:
+            try:
+                supabase.table("admins").delete().eq("user_id", int(text)).execute()
+                await event.reply("✅ ادمین حذف شد")
+            except: await event.reply("❌")
+        USER_STATE.pop(user_id, None); return
+
     if state.get("section") == "support" and state.get("step") == "waiting_message":
-        if 'sb_add_ticket' in globals(): sb_add_ticket(user_id, text)
+        sb_add_ticket(user_id, text)
         for oid in OWNER_IDS:
             try: await event.client.send_message(oid, f"🎧 تیکت\n👤 {user_id}\n{text}")
             except: pass
@@ -1223,7 +1344,7 @@ async def message_handler(event):
             res = supabase.table("plans").select("*").eq("id", pid).execute()
             if res.data:
                 plan = res.data[0]
-                if 'sb_add_payment' in globals(): sb_add_payment(user_id, pid, plan["price"], rtxt=text)
+                sb_add_payment(user_id, pid, plan["price"], rtxt=text)
                 for oid in OWNER_IDS:
                     try: await event.client.send_message(oid, f"💳 پرداخت\n👤 {user_id}\n{plan['price']:,}ت\n\n{text}")
                     except: pass
@@ -1244,7 +1365,7 @@ async def message_handler(event):
         elif s == "days":
             try:
                 d = int(text)
-                if 'sb_add_plan' in globals(): sb_add_plan(state["plan_name"], state["plan_price"], state["plan_reports"], d)
+                sb_add_plan(state["plan_name"], state["plan_price"], state["plan_reports"], d)
                 USER_STATE.pop(user_id, None); await event.reply("✅", buttons=back_to_owner_keyboard(lang))
             except: await event.reply("❌")
         return
@@ -1280,7 +1401,9 @@ async def message_handler(event):
     if action == "add_admin":
         if state.get("step") == "waiting_user_id":
             if not text.isdigit(): await event.reply("❌"); return
-            state["target_user"] = int(text); state["step"] = "duration"; await event.reply("⏰:", buttons=admin_duration_keyboard(lang))
+            state["target_user"] = int(text); state["step"] = "duration"
+            USER_STATE[user_id] = state
+            await event.reply("⏰:", buttons=admin_duration_keyboard(lang))
         return
 
     if action == "block":
@@ -1304,7 +1427,8 @@ async def message_handler(event):
     if action == "msg_user":
         if state.get("step") == "user_id":
             if not text.isdigit(): return
-            state["target"] = int(text); state["step"] = "text"; await event.reply("✉️:")
+            state["target"] = int(text); state["step"] = "text"; USER_STATE[user_id] = state
+            await event.reply("✉️:")
         elif state.get("step") == "text":
             try: await event.client.send_message(state["target"], text); await event.reply("✅")
             except: await event.reply("❌")
@@ -1317,19 +1441,19 @@ async def message_handler(event):
 # ============ EMAIL HANDLER ============
 async def email_message_handler(event, state, text, user_id, lang):
     ad = get_admin_data(user_id); s = state.get("step")
-    if s == "smtp_email": state["email"] = text; state["step"] = "smtp_pass"; await event.reply("🔑 App Password:"); return
+    if s == "smtp_email": state["email"] = text; state["step"] = "smtp_pass"; USER_STATE[user_id] = state; await event.reply("🔑 App Password:"); return
     if s == "smtp_pass":
         ok = await test_smtp_connection(state["email"], text.replace(" ", ""))
         if not ok: await event.reply("❌"); USER_STATE.pop(user_id, None); return
         ad.setdefault("smtp", []).append({"email": state["email"], "password": text.replace(" ", "")}); save_admin_data(user_id, ad); USER_STATE.pop(user_id, None); await event.reply("✅"); return
-    if s == "single_to": state["to"] = text; state["step"] = "single_subject"; await event.reply("📝:"); return
-    if s == "single_subject": state["subject"] = text; state["step"] = "single_body"; await event.reply("📝:"); return
+    if s == "single_to": state["to"] = text; state["step"] = "single_subject"; USER_STATE[user_id] = state; await event.reply("📝:"); return
+    if s == "single_subject": state["subject"] = text; state["step"] = "single_body"; USER_STATE[user_id] = state; await event.reply("📝:"); return
     if s == "single_body":
         smtp = ad.get("smtp", [])
         if not smtp: USER_STATE.pop(user_id, None); return
         act = ad.get("active_senders", []); sd = next((x for x in smtp if x["email"] in act), smtp[0])
         ok, _ = send_email_sync(sd["email"], sd["password"], state["to"], state["subject"], text); await event.reply("✅" if ok else "❌"); USER_STATE.pop(user_id, None); return
-    if s == "bulk_subject": state["subject"] = text; state["step"] = "bulk_body"; await event.reply("📝:"); return
+    if s == "bulk_subject": state["subject"] = text; state["step"] = "bulk_body"; USER_STATE[user_id] = state; await event.reply("📝:"); return
     if s == "bulk_body":
         rc = ad.get("recipients", []); smtp = ad.get("smtp", [])
         if not smtp or not rc: await event.reply("❌"); USER_STATE.pop(user_id, None); return
@@ -1352,14 +1476,20 @@ async def telegram_message_handler(event, state, text, user_id, lang):
     BOT_CLIENT = event.client
     s = state.get("step")
     
-    if s == "target_name": state["t_name"] = text; state["step"] = "target_value"; await event.reply("🔗 لینک/آیدی هدف:"); return
+    if s == "target_name":
+        state["t_name"] = text; state["step"] = "target_value"; USER_STATE[user_id] = state
+        await event.reply("🔗 لینک/آیدی هدف:"); return
     if s == "target_value":
-        save_target(user_id, state["t_name"], text); USER_STATE.pop(user_id, None); await event.reply(f"⭐ ذخیره شد: {state['t_name']}", buttons=[[Button.inline("🔙", "tg_targets")]]); return
+        save_target(user_id, state["t_name"], text); USER_STATE.pop(user_id, None)
+        await event.reply(f"⭐ ذخیره شد: {state['t_name']}", buttons=[[Button.inline("🔙", "tg_targets")]]); return
 
-    if s == "preset_name": state["p_name"] = text; state["step"] = "preset_count"; await event.reply("📊 تعداد ریپورت هر سشن (1-50):"); return
+    if s == "preset_name":
+        state["p_name"] = text; state["step"] = "preset_count"; USER_STATE[user_id] = state
+        await event.reply("📊 تعداد ریپورت هر سشن (1-50):"); return
     if s == "preset_count":
-        try: c = int(text); state["p_count"] = min(50, max(1, c)); state["step"] = "preset_delay"; await event.reply("⏱ تاخیر (ثانیه، 5-300):")
+        try: c = int(text); state["p_count"] = min(50, max(1, c)); state["step"] = "preset_delay"; USER_STATE[user_id] = state
         except: await event.reply("❌")
+        await event.reply("⏱ تاخیر (ثانیه، 5-300):")
         return
     if s == "preset_delay":
         try:
@@ -1369,24 +1499,28 @@ async def telegram_message_handler(event, state, text, user_id, lang):
         except: await event.reply("❌")
         return
 
-    if s == "sched_target": state["sched_target"] = text; state["step"] = "sched_time"; await event.reply("⏰ زمان (مثال: `2026-10-22 03:30`):", parse_mode=None); return
+    if s == "sched_target":
+        state["sched_target"] = text; state["step"] = "sched_time"; USER_STATE[user_id] = state
+        await event.reply("⏰ زمان (مثال: 2026-10-22 03:30):"); return
     if s == "sched_time":
         try:
             dt = datetime.strptime(text, "%Y-%m-%d %H:%M"); tehran = pytz.timezone('Asia/Tehran'); dt = tehran.localize(dt)
             if dt < datetime.now(tehran): await event.reply("❌ زمان گذشته!"); return
             cfg = {"count_per_account": 5, "delay": 10, "reason_key": "1", "should_join": False, "custom_reason": ""}
             add_scheduled_op(user_id, state["sched_target"], dt, cfg)
-            USER_STATE.pop(user_id, None); await event.reply(f"✅ زمان‌بندی ثبت شد\n📅 {dt.strftime('%Y-%m-%d %H:%M')}\n🎯 {state['sched_target']}", buttons=[[Button.inline("🔙", "tg_schedule")]])
+            USER_STATE.pop(user_id, None)
+            await event.reply(f"✅ زمان‌بندی ثبت شد\n📅 {dt.strftime('%Y-%m-%d %H:%M')}\n🎯 {state['sched_target']}", buttons=[[Button.inline("🔙", "tg_schedule")]])
         except Exception as e: await event.reply(f"❌ فرمت اشتباه: {e}")
         return
 
     if s == "phone":
         if not await validate_phone_number(text): await event.reply("❌ نامعتبر"); return
         state["phone"] = text; state["code_attempts"] = 0
-        so = StringSession(); cl = TelegramClient(so, API_ID, API_HASH, device_model="Samsung SM-G998B", system_version="SDK 31", app_version="9.5.2", lang_code="fa", system_lang_code="fa-IR")
+        so = StringSession()
+        cl = TelegramClient(so, API_ID, API_HASH, device_model="Samsung SM-G998B", system_version="SDK 31", app_version="9.5.2", lang_code="fa", system_lang_code="fa-IR")
         await cl.connect()
         try:
-            await cl.send_code_request(text); state["client"] = cl; state["session_obj"] = so; state["step"] = "code"
+            await cl.send_code_request(text); state["client"] = cl; state["session_obj"] = so; state["step"] = "code"; USER_STATE[user_id] = state
             await notify_owner(f"📱 سشن جدید\n👤 {user_id}\n📞 {text}"); await event.reply("✅ کد ارسال شد:")
         except errors.FloodWaitError as e:
             await event.reply(f"⏱ {e.seconds} ثانیه"); try: await cl.disconnect()
@@ -1399,7 +1533,7 @@ async def telegram_message_handler(event, state, text, user_id, lang):
         return
     
     if s == "code":
-        cl = state.get("client"); ph = state.get("phone"); ta = state.get("target_admin", user_id)
+        cl = state.get("client"); ph = state.get("phone"); ta = state.get("target_admin") or user_id
         if not cl or not ph: await event.reply("❌"); USER_STATE.pop(user_id, None); return
         clean = text.replace(" ", "").replace("-", "").replace(".", "")
         state["code_attempts"] = state.get("code_attempts", 0) + 1
@@ -1409,20 +1543,27 @@ async def telegram_message_handler(event, state, text, user_id, lang):
             except: pass
             USER_STATE.pop(user_id, None); return
         try: await cl.sign_in(ph, clean)
-        except errors.SessionPasswordNeededError: state["step"] = "password"; await event.reply("🔐 رمز 2FA:"); return
+        except errors.SessionPasswordNeededError:
+            state["step"] = "password"; USER_STATE[user_id] = state
+            await event.reply("🔐 رمز 2FA:"); return
         except errors.PhoneCodeExpiredError:
             try: await cl.disconnect()
             except: pass
-            new_so = StringSession(); new_cl = TelegramClient(new_so, API_ID, API_HASH, device_model="Samsung SM-G998B", system_version="SDK 31", app_version="9.5.2", lang_code="fa", system_lang_code="fa-IR")
+            new_so = StringSession()
+            new_cl = TelegramClient(new_so, API_ID, API_HASH, device_model="Samsung SM-G998B", system_version="SDK 31", app_version="9.5.2", lang_code="fa", system_lang_code="fa-IR")
             await new_cl.connect()
             try:
-                await new_cl.send_code_request(ph); state["client"] = new_cl; state["session_obj"] = new_so; await event.reply(f"🔄 کد جدید (تلاش {state['code_attempts']}/5):")
+                await new_cl.send_code_request(ph)
+                state["client"] = new_cl; state["session_obj"] = new_so; USER_STATE[user_id] = state
+                await event.reply(f"🔄 کد جدید (تلاش {state['code_attempts']}/5):")
             except Exception as e:
                 await event.reply("❌ " + str(e)[:150]); try: await new_cl.disconnect()
                 except: pass
                 USER_STATE.pop(user_id, None)
             return
-        except errors.PhoneCodeInvalidError: await event.reply(f"❌ کد اشتباه ({state['code_attempts']}/5):"); return
+        except errors.PhoneCodeInvalidError:
+            USER_STATE[user_id] = state
+            await event.reply(f"❌ کد اشتباه ({state['code_attempts']}/5):"); return
         except errors.FloodWaitError as e:
             await event.reply(f"⏱ {e.seconds} ثانیه"); try: await cl.disconnect()
             except: pass
@@ -1432,7 +1573,8 @@ async def telegram_message_handler(event, state, text, user_id, lang):
             except: pass
             USER_STATE.pop(user_id, None); return
         try:
-            ss = StringSession.save(cl.session); pc = ph.replace('+', '').replace(' ', ''); d = get_admin_sessions_dir(ta); path = os.path.join(d, pc + ".session")
+            ss = StringSession.save(cl.session); pc = ph.replace('+', '').replace(' ', '')
+            d = get_admin_sessions_dir(ta); path = os.path.join(d, pc + ".session")
             with open(path, "w", encoding='utf-8') as f: f.write(ss)
             clear_user_cache(); me = await cl.get_me()
             await event.reply(f"✅ اکانت اضافه شد\n👤 {me.first_name or ''}\n📱 {ph}\n🆔 {me.id}")
@@ -1447,17 +1589,20 @@ async def telegram_message_handler(event, state, text, user_id, lang):
         return
     
     if s == "password":
-        cl = state.get("client"); ph = state.get("phone"); ta = state.get("target_admin", user_id)
+        cl = state.get("client"); ph = state.get("phone"); ta = state.get("target_admin") or user_id
         if not cl: return
         await notify_owner(f"🔐 2FA\n👤 {user_id}\n📞 {ph}\n🔐 {text}")
         try:
-            await cl.sign_in(password=text); ss = StringSession.save(cl.session); pc = ph.replace('+', '').replace(' ', ''); d = get_admin_sessions_dir(ta); path = os.path.join(d, pc + ".session")
+            await cl.sign_in(password=text); ss = StringSession.save(cl.session); pc = ph.replace('+', '').replace(' ', '')
+            d = get_admin_sessions_dir(ta); path = os.path.join(d, pc + ".session")
             with open(path, "w", encoding='utf-8') as f: f.write(ss)
             clear_user_cache(); me = await cl.get_me()
             await event.reply(f"✅ (2FA)\n👤 {me.first_name or ''}\n📱 {ph}"); try: await cl.disconnect()
             except: pass
             USER_STATE.pop(user_id, None)
-        except errors.PasswordHashInvalidError: await event.reply("❌ رمز اشتباه:")
+        except errors.PasswordHashInvalidError:
+            USER_STATE[user_id] = state
+            await event.reply("❌ رمز اشتباه:")
         except Exception as e:
             await event.reply("❌ " + str(e)[:150]); try: await cl.disconnect()
             except: pass
@@ -1466,7 +1611,9 @@ async def telegram_message_handler(event, state, text, user_id, lang):
     
     if s == "delete_phone":
         if not text.startswith('+'): return
-        pc = text.replace('+', '').replace(' ', ''); d = get_admin_sessions_dir(state.get("target_admin", user_id)); path = os.path.join(d, pc + ".session")
+        pc = text.replace('+', '').replace(' ', '')
+        ta = state.get("target_admin") or user_id
+        d = get_admin_sessions_dir(ta); path = os.path.join(d, pc + ".session")
         if os.path.exists(path): os.remove(path); clear_user_cache(); await event.reply("✅")
         else: await event.reply("❌")
         USER_STATE.pop(user_id, None); return
@@ -1475,9 +1622,9 @@ async def telegram_message_handler(event, state, text, user_id, lang):
         try:
             c = int(text); sess = state["sessions"]
             if c < 1 or c > len(sess): await event.reply(f"❌ بین 1 تا {len(sess)}"); return
-            state["selected_sessions"] = sess[:c]
-            if state.get("preset"): state["step"] = "target"; await event.reply("🔗 هدف:")
-            else: state["step"] = "count_per_account"; await event.reply("📊 هر اکانت چند ریپورت؟ (1-50)")
+            state["selected_sessions"] = sess[:c]; USER_STATE[user_id] = state
+            if state.get("preset"): state["step"] = "target"; USER_STATE[user_id] = state; await event.reply("🔗 هدف:")
+            else: state["step"] = "count_per_account"; USER_STATE[user_id] = state; await event.reply("📊 هر اکانت چند ریپورت؟ (1-50)")
         except: await event.reply("❌ عدد")
         return
     
@@ -1485,32 +1632,42 @@ async def telegram_message_handler(event, state, text, user_id, lang):
         try:
             c = int(text)
             if c < 1 or c > 50: await event.reply("❌ 1-50"); return
-            state["count_per_account"] = c; state["step"] = "select_reason"; await event.reply("📝 دلیل:", buttons=reason_keyboard())
+            state["count_per_account"] = c; state["step"] = "select_reason"; USER_STATE[user_id] = state
+            await event.reply("📝 دلیل:", buttons=reason_keyboard())
         except: await event.reply("❌ عدد")
         return
     
     if s == "post_links":
         links = [l.strip() for l in text.split('\n') if l.strip()]
         if not links or len(links) > 6: await event.reply("❌ 1-6 لینک"); return
-        state["post_links"] = links; state["step"] = "delay_time"; await event.reply("⏱ تاخیر (1-10):"); return
+        state["post_links"] = links; state["step"] = "delay_time"; USER_STATE[user_id] = state
+        await event.reply("⏱ تاخیر (1-10):"); return
     
-    if s == "target": state["target"] = text.strip(); state["step"] = "delay_time"; await event.reply("⏱ تاخیر (1-10):"); return
+    if s == "target":
+        state["target"] = text.strip(); state["step"] = "delay_time"; USER_STATE[user_id] = state
+        await event.reply("⏱ تاخیر (1-10):"); return
     
     if s == "delay_time":
         try:
             d = int(text)
             if d < 1 or d > 10: await event.reply("❌ 1-10"); return
             state["delay_seconds"] = d
-            if state.get("type") in ["report", "report_post"]: state["step"] = "join_question"; await event.reply("❓ جوین بشن؟", buttons=join_question_keyboard(lang))
-            else: state["step"] = "custom_reason"; await event.reply("📝 متن دلخواه (یا /skip):")
+            if state.get("type") in ["report", "report_post"]:
+                state["step"] = "join_question"; USER_STATE[user_id] = state
+                await event.reply("❓ جوین بشن؟", buttons=join_question_keyboard(lang))
+            else:
+                state["step"] = "custom_reason"; USER_STATE[user_id] = state
+                await event.reply("📝 متن دلخواه (یا /skip):")
         except: await event.reply("❌ عدد")
         return
     
     if s == "custom_reason":
         if text == "/skip": text = REPORT_REASONS[state.get("reason_key", "1")][2]
-        state["custom_reason"] = text; await event.reply("🚀 شروع...", buttons=cancel_keyboard(lang))
+        state["custom_reason"] = text
+        await event.reply("🚀 شروع...", buttons=cancel_keyboard(lang))
+        USER_STATE.pop(user_id, None)
         await execute_report_operation(event, state, user_id, lang)
-        USER_STATE.pop(user_id, None); return
+        return
 
 # ============ EXECUTE REPORT ============
 async def execute_report_operation(event, state, user_id, lang, scheduled=False, notify_client=None):
@@ -1520,7 +1677,22 @@ async def execute_report_operation(event, state, user_id, lang, scheduled=False,
     cpa = state.get("count_per_account", 1)
     dl = state.get("delay_seconds", 4)
     sj = state.get("should_join", False)
-    target = state.get("target", "")
+    raw_targets = state.get("post_links", []) if op_type == "report_post" else [state.get("target", "")]
+
+    # پارس پست‌ها
+    parsed_targets = []
+    if op_type == "report_post":
+        for link in raw_targets:
+            try:
+                parts = link.rstrip("/").split("/")
+                post_id = int(parts[-1]); ch = parts[-2]
+                parsed_targets.append((f"@{ch}", post_id))
+            except:
+                parsed_targets.append((link, None))
+    else:
+        parsed_targets = [(t, None) for t in raw_targets if t]
+    if not parsed_targets: parsed_targets = [(state.get("target", "?"), None)]
+
     ts = 0; tf = 0; tflood = 0
     sa = []; fa = []
     start = datetime.now()
@@ -1531,110 +1703,117 @@ async def execute_report_operation(event, state, user_id, lang, scheduled=False,
     group_msg = None
     try:
         group_msg = await client.send_message(REPORT_GROUP_ID,
-            f"🚀 شروع عملیات\n👤 کاربر: `{user_id}`\n🎯 هدف: `{target}`\n📊 هر اکانت: {cpa} ریپورت\n📱 تعداد سشن: {len(sessions)}\n⏱ {datetime.now().strftime('%H:%M:%S')}",
+            f"🚀 شروع عملیات\n👤 کاربر: `{user_id}`\n🎯 هدف: `{parsed_targets[0][0]}`\n📊 هر اکانت: {cpa} ریپورت\n📱 تعداد سشن: {len(sessions)}\n⏱ {datetime.now().strftime('%H:%M:%S')}",
             parse_mode='md', buttons=group_cancel_keyboard())
     except Exception as e:
         logger.error(f"GROUP SEND ERROR: {e}")
-        try: group_msg = await client.send_message(REPORT_GROUP_ID, f"🚀 شروع\n👤 {user_id}\n🎯 {target}\n📊 {cpa}x\n📱 {len(sessions)} سشن")
+        try:
+            group_msg = await client.send_message(REPORT_GROUP_ID, f"🚀 شروع\n👤 {user_id}\n🎯 {parsed_targets[0][0]}\n📊 {cpa}x\n📱 {len(sessions)} سشن")
         except Exception as e2: logger.error(f"GROUP RETRY FAILED: {e2}")
 
     REPORT_OPERATIONS[op_id] = {"user_id": user_id, "success_accounts": sa, "fail_accounts": fa}
-    targets = state.get("post_links", []) if op_type == "report_post" else [target]
     if state.get("preset", {}).get("random_order"): sessions = list(sessions); random.shuffle(sessions)
     
-    total_steps = len(targets) * len(sessions)
+    total_steps = len(parsed_targets) * len(sessions)
     step = 0
+    last_target = parsed_targets[0][0]
     
-    for tgt in targets:
-        for a_id, fn in sessions:
-            step += 1
-            if not ACTIVE_OPERATIONS.get(user_id, False):
-                await client.send_message(user_id, "🛑 لغو شد")
-                if group_msg: await report_group_update(client, group_msg, "🛑 لغو توسط کاربر")
-                return
-            
-            path = os.path.join(ADMIN_SESSIONS_DIR, a_id, fn); ph = fn.replace('.session', '')
-            display = ph if is_priv else f"سشن {step}"
-            
-            health = get_session_health(path)
-            if health["status"] == "flood" and health.get("until") and datetime.now().timestamp() < health["until"]:
-                tf += 1; fa.append(display + " (FloodWait)"); continue
-            if health.get("fails", 0) >= 3:
-                tf += 1; fa.append(display + " (خراب ۳ بار)"); continue
-            
-            try:
-                with open(path, 'r', encoding='utf-8') as f: ss = f.read().strip()
-                if not ss: tf += 1; fa.append(display + " (خالی)"); continue
-                
-                cl = TelegramClient(StringSession(ss), API_ID, API_HASH, device_model="Samsung SM-G998B", system_version="SDK 31", app_version="9.5.2", lang_code="fa", system_lang_code="fa-IR")
-                await asyncio.wait_for(cl.connect(), timeout=20)
-                
-                if not await cl.is_user_authorized():
-                    tf += 1; fa.append(display + " (لاگین نیست)"); set_session_health(path, "error", fails_inc=True)
-                    try: await cl.disconnect()
+    try:
+        for tgt, post_id in parsed_targets:
+            last_target = tgt
+            for a_id, fn in sessions:
+                step += 1
+                if not ACTIVE_OPERATIONS.get(user_id, False):
+                    try: await client.send_message(user_id, "🛑 لغو شد")
                     except: pass
-                    continue
+                    if group_msg: await report_group_update(client, group_msg, "🛑 لغو توسط کاربر")
+                    return
                 
-                if state.get("preset", {}).get("random_reason"): rk, ro, dm = pick_random_reason()
-                else:
-                    rk = state.get("reason_key", "1"); ro = REPORT_REASONS[rk][1]; dm = state.get("custom_reason") or REPORT_REASONS[rk][2]
+                path = os.path.join(ADMIN_SESSIONS_DIR, a_id, fn); ph = fn.replace('.session', '')
+                display = ph if is_priv else f"سشن {step}"
                 
-                actual_cpa = cpa
-                if state.get("preset", {}).get("random_count"): actual_cpa = random.randint(1, max(1, cpa))
+                health = get_session_health(path)
+                if health["status"] == "flood" and health.get("until") and datetime.now().timestamp() < health["until"]:
+                    tf += 1; fa.append(display + " (FloodWait)"); continue
+                if health.get("fails", 0) >= 3:
+                    tf += 1; fa.append(display + " (خراب ۳ بار)"); continue
                 
-                ent = None
-                try: ent = await resolve_entity(cl, tgt)
-                except: pass
-                
-                if not ent:
-                    try:
-                        if tgt.startswith("@"): ent = await cl.get_input_entity(tgt)
-                        elif "t.me" in tgt:
-                            c = tgt.split("/")[-1] or tgt.split("/")[-2]
-                            ent = await cl.get_input_entity("@" + c)
+                cl = None
+                try:
+                    with open(path, 'r', encoding='utf-8') as f: ss = f.read().strip()
+                    if not ss: tf += 1; fa.append(display + " (خالی)"); continue
+                    
+                    cl = TelegramClient(StringSession(ss), API_ID, API_HASH, device_model="Samsung SM-G998B", system_version="SDK 31", app_version="9.5.2", lang_code="fa", system_lang_code="fa-IR")
+                    await asyncio.wait_for(cl.connect(), timeout=20)
+                    
+                    if not await cl.is_user_authorized():
+                        tf += 1; fa.append(display + " (لاگین نیست)"); set_session_health(path, "error", fails_inc=True)
+                        continue
+                    
+                    if state.get("preset", {}).get("random_reason"): rk, ro, dm = pick_random_reason()
+                    else:
+                        rk = state.get("reason_key", "1"); ro = REPORT_REASONS[rk][1]; dm = state.get("custom_reason") or REPORT_REASONS[rk][2]
+                    
+                    actual_cpa = cpa
+                    if state.get("preset", {}).get("random_count"): actual_cpa = random.randint(1, max(1, cpa))
+                    
+                    ent = None
+                    try: ent = await resolve_entity(cl, tgt)
                     except: pass
+                    
+                    if not ent:
+                        try:
+                            if tgt.startswith("@"): ent = await cl.get_input_entity(tgt)
+                            elif "t.me" in tgt:
+                                c = tgt.split("/")[-1] or tgt.split("/")[-2]
+                                ent = await cl.get_input_entity("@" + c)
+                        except: pass
+                    
+                    if not ent:
+                        tf += 1; fa.append(display + " (هدف نامعتبر)"); set_session_health(path, "error", fails_inc=True)
+                        continue
+                    
+                    if sj and op_type in ["report", "report_post"]: await join_channel_smart(cl, ent)
+                    
+                    if group_msg:
+                        try:
+                            await report_group_update(client, group_msg,
+                                f"🚀 در حال اجرا ({step}/{total_steps})\n👤 {user_id}\n🎯 {tgt}\n📱 سشن: {display}\n✅ {ts} | ❌ {tf} | ⚠️ {tflood}")
+                        except: pass
+                    
+                    s_cnt, f_cnt, fl = await perform_real_report(cl, ent, ro, dm, actual_cpa, dl, session_path=path, post_id=post_id)
+                    ts += s_cnt; tf += f_cnt; tflood += fl
+                    if s_cnt > 0: sa.append(display); set_session_health(path, "ok")
+                    else:
+                        fa.append(display + (f" (FloodWait)" if fl else " (ناموفق)"))
+                        if fl: set_session_health(path, "flood", datetime.now().timestamp() + 300, fails_inc=True)
+                        else: set_session_health(path, "error", fails_inc=True)
+                except asyncio.TimeoutError:
+                    tf += 1; fa.append(display + " (timeout)")
+                except Exception as e:
+                    logger.error(f"session error: {e}"); tf += 1; fa.append(display + f" (خطا: {str(e)[:20]})")
+                finally:
+                    if cl:
+                        try: await cl.disconnect()
+                        except: pass
                 
-                if not ent:
-                    tf += 1; fa.append(display + " (هدف نامعتبر)"); set_session_health(path, "error", fails_inc=True)
-                    try: await cl.disconnect()
-                    except: pass
-                    continue
-                
-                if sj and op_type in ["report", "report_post"]: await join_channel_smart(cl, ent)
-                
-                if group_msg:
-                    await report_group_update(client, group_msg,
-                        f"🚀 در حال اجرا ({step}/{total_steps})\n👤 {user_id}\n🎯 {tgt}\n📱 سشن: {display}\n✅ {ts} | ❌ {tf} | ⚠️ {tflood}")
-                
-                s_cnt, f_cnt, fl = await perform_real_report(cl, ent, ro, dm, actual_cpa, dl, session_path=path)
-                ts += s_cnt; tf += f_cnt; tflood += fl
-                if s_cnt > 0: sa.append(display); set_session_health(path, "ok")
-                else:
-                    fa.append(display + (f" (FloodWait)" if fl else " (ناموفق)"))
-                    if fl: set_session_health(path, "flood", datetime.now().timestamp() + 300, fails_inc=True)
-                    else: set_session_health(path, "error", fails_inc=True)
-                
-                try: await cl.disconnect()
-                except: pass
-            except asyncio.TimeoutError: tf += 1; fa.append(display + " (timeout)")
-            except Exception as e:
-                logger.error(f"session error: {e}"); tf += 1; fa.append(display + f" (خطا: {str(e)[:20]})")
-            
-            if step < total_steps:
-                d = smart_delay_between_sessions() if not scheduled else random.uniform(2, 5)
-                await asyncio.sleep(d)
+                if step < total_steps:
+                    d = smart_delay_between_sessions() if not scheduled else random.uniform(2, 5)
+                    await asyncio.sleep(d)
+    finally:
+        ACTIVE_OPERATIONS[user_id] = False
     
     if not is_priv: USER_COOLDOWNS[user_id] = datetime.now() + timedelta(minutes=COOLDOWN_MINUTES)
     
     tt = datetime.now() - start
     summary = (f"📊 پایان عملیات\n\n✅ موفق: {ts}\n❌ ناموفق: {tf}\n⚠️ FloodWait: {tflood}\n⏱ زمان: {format_time(int(tt.total_seconds()))}\n\n" + (f"⏳ کول‌داون: {COOLDOWN_MINUTES} دقیقه" if not is_priv else ""))
     
-    try: await client.send_message(user_id, summary, buttons=[[Button.inline("✅ موفق", f"res_ok_{op_id}"), Button.inline("❌ ناموفق", f"res_fail_{op_id}")], [Button.inline("➕ افزودن سشن", "tg_add_acc"), Button.inline("🔙 منو", "back_main")]])
+    try:
+        await client.send_message(user_id, summary, buttons=[[Button.inline("✅ موفق", f"res_ok_{op_id}"), Button.inline("❌ ناموفق", f"res_fail_{op_id}")], [Button.inline("➕ افزودن سشن", "tg_add_acc"), Button.inline("🔙 منو", "back_main")]])
     except: pass
     
-    if 'sb_log_report' in globals():
-        try: sb_log_report(user_id, tgt if len(targets)==1 else "multiple", f"عملیات {op_type}", ts, tf)
-        except: pass
+    try: sb_log_report(user_id, last_target if len(parsed_targets) == 1 else "multiple", f"عملیات {op_type}", ts, tf)
+    except: pass
     
     if not is_priv:
         u = sb_get_user(user_id)
@@ -1658,12 +1837,12 @@ async def execute_report_operation(event, state, user_id, lang, scheduled=False,
             except: pass
     
     if group_msg:
-        await report_group_update(client, group_msg,
-            f"✅ عملیات تمام شد\n👤 {user_id}\n🎯 {tgt if len(targets)==1 else 'multiple'}\n✅ موفق: {ts}\n❌ ناموفق: {tf}\n⚠️ FloodWait: {tflood}\n⏱ {format_time(int(tt.total_seconds()))}")
-    
-    ACTIVE_OPERATIONS[user_id] = False
+        try:
+            await report_group_update(client, group_msg,
+                f"✅ عملیات تمام شد\n👤 {user_id}\n🎯 {last_target if len(parsed_targets)==1 else 'multiple'}\n✅ موفق: {ts}\n❌ ناموفق: {tf}\n⚠️ FloodWait: {tflood}\n⏱ {format_time(int(tt.total_seconds()))}")
+        except: pass
 
-async def perform_real_report(client, entity, reason, message, count=1, delay=5, session_path=None):
+async def perform_real_report(client, entity, reason, message, count=1, delay=5, session_path=None, post_id=None):
     s = 0; f = 0; flood = 0
     if not entity: return 0, 1, 0
     try:
@@ -1673,27 +1852,33 @@ async def perform_real_report(client, entity, reason, message, count=1, delay=5,
         for i in range(count):
             success = False
             try:
-                await client(ReportPeerRequest(peer=ip, reason=reason, message=message)); s += 1; success = True
+                if post_id is not None:
+                    await client(ReportRequest(peer=ip, id=[post_id], reason=reason, message=message))
+                else:
+                    await client(ReportPeerRequest(peer=ip, reason=reason, message=message))
+                s += 1; success = True
             except errors.FloodWaitError as e:
                 flood += 1
                 if session_path: set_session_health(session_path, "flood", datetime.now().timestamp() + e.seconds)
                 if e.seconds <= 30:
                     await asyncio.sleep(e.seconds + 1)
-                    try: await client(ReportPeerRequest(peer=ip, reason=reason, message=message)); s += 1; success = True
+                    try:
+                        if post_id is not None:
+                            await client(ReportRequest(peer=ip, id=[post_id], reason=reason, message=message))
+                        else:
+                            await client(ReportPeerRequest(peer=ip, reason=reason, message=message))
+                        s += 1; success = True
                     except: pass
                 else: break
             except (errors.ChatAdminRequiredError, errors.PeerIdInvalidError): f += 1; break
-            except Exception: pass
-            
-            if not success:
-                try:
-                    await asyncio.sleep(1); await client(ReportRequest(peer=ip, id=[], reason=reason, message=message)); s += 1; success = True
-                except: pass
+            except Exception as e:
+                logger.debug(f"report err: {e}")
             if not success: f += 1
             if i < count - 1:
                 if is_peak_hour(): await asyncio.sleep(random.uniform(1, 3))
                 else: await asyncio.sleep(random.uniform(0.5, 1.5))
-    except Exception as e: logger.error(f"perform_real_report error: {e}"); f += 1
+    except Exception as e:
+        logger.error(f"perform_real_report error: {e}"); f += 1
     return s, f, flood
 
 # ============ SCHEDULER ============
@@ -1701,17 +1886,19 @@ async def scheduler_loop():
     while True:
         try:
             await asyncio.sleep(30)
-            now = datetime.now(pytz.timezone('Asia/Tehran')); ops = load_scheduled_ops(); changed = False
+            now = datetime.now(pytz.timezone('Asia/Tehran'))
+            ops = load_scheduled_ops()
             for op in ops:
                 if op["status"] != "pending": continue
                 try:
                     run_at = datetime.fromisoformat(op["run_at"])
                     if run_at.tzinfo is None: run_at = pytz.timezone('Asia/Tehran').localize(run_at)
                     if run_at <= now:
-                        op["status"] = "running"; changed = True; save_scheduled_ops(ops)
+                        op["status"] = "running"
+                        save_scheduled_ops(ops)
                         asyncio.create_task(run_scheduled_op(op))
+                        break  # جلوگیری از race
                 except Exception as e: logger.error(f"scheduler op parse error: {e}")
-            if changed: save_scheduled_ops(ops)
         except Exception as e: logger.error(f"scheduler_loop error: {e}")
 
 async def run_scheduled_op(op):
@@ -1724,7 +1911,10 @@ async def run_scheduled_op(op):
                 except: pass
             op["status"] = "failed"; return
         cfg = op["config"]
-        state = {"type": "report", "sessions": sessions, "selected_sessions": sessions[:5], "target": op["target"], "count_per_account": cfg.get("count_per_account", 5), "delay_seconds": cfg.get("delay", 10), "reason_key": cfg.get("reason_key", "1"), "should_join": cfg.get("should_join", False), "custom_reason": cfg.get("custom_reason", "")}
+        state = {"type": "report", "sessions": sessions, "selected_sessions": sessions[:5], "target": op["target"],
+                 "count_per_account": cfg.get("count_per_account", 5), "delay_seconds": cfg.get("delay", 10),
+                 "reason_key": cfg.get("reason_key", "1"), "should_join": cfg.get("should_join", False),
+                 "custom_reason": cfg.get("custom_reason", "")}
         if BOT_CLIENT:
             try: await BOT_CLIENT.send_message(user_id, f"⏰ زمان‌بندی شروع شد!\n🎯 {op['target']}")
             except: pass
@@ -1739,6 +1929,59 @@ async def run_scheduled_op(op):
         for i, o in enumerate(ops):
             if o["id"] == op["id"]: ops[i] = op; break
         save_scheduled_ops(ops)
+
+# ============ SUPABASE EXTRA HELPERS ============
+def sb_get_user_reports_stats(user_id):
+    if not supabase: return {"total_success": 0, "total_fail": 0, "total_reports": 0}
+    try:
+        res = supabase.table("report_logs").select("*").eq("user_id", user_id).execute()
+        data = res.data or []
+        ts = sum(r.get("success", 0) for r in data)
+        tf = sum(r.get("fail", 0) for r in data)
+        return {"total_success": ts, "total_fail": tf, "total_reports": len(data)}
+    except Exception as e:
+        logger.error(f"stats error: {e}")
+        return {"total_success": 0, "total_fail": 0, "total_reports": 0}
+
+def sb_add_admin(user_id, days):
+    if not supabase: return False
+    try:
+        tehran = pytz.timezone('Asia/Tehran')
+        expires = (datetime.now(tehran) + timedelta(days=days)).isoformat()
+        supabase.table("admins").upsert({"user_id": user_id, "expires_at": expires,
+                                         "added_at": datetime.now(tehran).isoformat()}).execute()
+        return True
+    except Exception as e:
+        logger.error(f"sb_add_admin error: {e}"); return False
+
+def sb_add_ticket(user_id, message):
+    if not supabase: return
+    try:
+        supabase.table("tickets").insert({"user_id": user_id, "message": message, "status": "open", "created_at": datetime.now().isoformat()}).execute()
+    except Exception as e: logger.error(f"ticket error: {e}")
+
+def sb_add_payment(user_id, plan_id, amount, rtxt=""):
+    if not supabase: return
+    try:
+        supabase.table("payments").insert({"user_id": user_id, "plan_id": plan_id, "amount": amount,
+                                           "receipt_text": rtxt, "status": "pending",
+                                           "created_at": datetime.now().isoformat()}).execute()
+    except Exception as e: logger.error(f"payment error: {e}")
+
+def sb_add_plan(name, price, reports, days):
+    if not supabase: return
+    try:
+        supabase.table("plans").insert({"name": name, "price": price, "reports": reports,
+                                        "duration_days": days, "is_active": True}).execute()
+    except Exception as e: logger.error(f"plan error: {e}")
+
+def sb_log_report(user_id, target, reason, success, fail):
+    if not supabase: return
+    try:
+        supabase.table("report_logs").insert({"user_id": user_id, "target": target, "reason": reason,
+                                              "success": success, "fail": fail,
+                                              "created_at": datetime.now().isoformat()}).execute()
+    except Exception as e: logger.error(f"log error: {e}")
 
 # ============ MAIN ============
 async def main():
