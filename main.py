@@ -1,3778 +1,3041 @@
+import os
+import asyncio
+import smtplib
 import json
 import logging
 import random
-import string
+import time
+from email.mime.text import MIMEText
 from datetime import datetime, timedelta
+import pytz
+from telethon import TelegramClient, events, Button, errors
+from telethon.sessions import StringSession
+from telethon.tl.functions.account import ReportPeerRequest
+from telethon.tl.functions.channels import JoinChannelRequest, LeaveChannelRequest
+from telethon.tl.functions.messages import ReportRequest, CheckChatInviteRequest
+from telethon.tl.types import (
+    InputReportReasonSpam,
+    InputReportReasonViolence,
+    InputReportReasonPornography,
+    InputReportReasonFake,
+    InputReportReasonChildAbuse,
+    InputReportReasonCopyright,
+    InputReportReasonPersonalDetails,
+    InputReportReasonOther,
+    InputReportReasonIllegalDrugs,
+    InputPeerChannel,
+    InputPeerChat,
+    InputPeerUser,
+    InputPeerEmpty,
+    PeerChannel,
+    PeerChat,
+    PeerUser
+)
 
-from supabase import create_client, Client
-from telegram import Update, ReplyKeyboardMarkup, InlineKeyboardButton, InlineKeyboardMarkup, CallbackQuery
-from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters, ContextTypes
-from telegram.error import TelegramError
+try:
+    from instagrapi import Client as InstaClient
+    from instagrapi.exceptions import (
+        LoginRequired, ChallengeRequired, TwoFactorRequired,
+        BadPassword, PleaseWaitFewMinutes, UserNotFound, MediaNotFound
+    )
+    INSTAGRAPI_OK = True
+except ImportError:
+    INSTAGRAPI_OK = False
 
-# =========================================================
-#             👑 تنظیمات مالکین و ادمین‌ها
-# =========================================================
-OWNER_IDS = [
-    "8407513032",
-    "8221493883",
-    "8950854926",
-]
+API_ID = 35194080
+API_HASH = "f4cb660f6808cd53af4c68e4c984a7e7"
+BOT_TOKEN = "9191566843:AAFdbDrWH2H3z3tTXsjzYLCUTlnJr0EzOlw"
+SUPPORT_USERNAME = "@ID_MAMAD_KURD"
+OWNER_IDS = [9188314856, 9150532081]
 
-DEFAULT_ADMIN_IDS = []
+REPORT_GROUP_ID = -1005979843911
 
-BOT_TOKEN = "8966599896:AAEe_zF9LGyGPRxq5oeWZPQNlLrJg48C68A"
+DATA_FILE = "datadfasr.json"
+ADMIN_SESSIONS_DIR = "admin_sessiorns1"
+INSTAGRAM_SESSIONS_DIR = "insta_sessions"
+ACTIVE_OPERATIONS = {}
 
-SUPABASE_URL = "https://rnccpzqrjnwreigssxdg.supabase.co"
-SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJuY2NwenFyam53cmVpZ3NzeGRnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTEyNzczNjEsImV4cCI6MjEwNjg1MzM2MX0.4xOM3zS0i0tL1rUbriDLHjR_c3_PMribG68H1l0GvqM"
+os.makedirs(ADMIN_SESSIONS_DIR, exist_ok=True)
+os.makedirs(INSTAGRAM_SESSIONS_DIR, exist_ok=True)
 
-logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
+handler = logging.FileHandler('botreport.log', encoding='utf-8')
+handler.setLevel(logging.DEBUG)
+formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+handler.setFormatter(formatter)
+
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.DEBUG)
+logger.addHandler(handler)
 
-supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+logging.basicConfig(
+    level=logging.DEBUG,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[handler]
+)
 
+REPORT_REASONS = {
+    '1': ('🚫 Spam', InputReportReasonSpam(), 'This content is spam and violates Telegram policies'),
+    '2': ('❌ Fake', InputReportReasonFake(), 'This content is fake and misleading'),
+    '3': ('🔪 Violence', InputReportReasonViolence(), 'This content promotes violence'),
+    '4': ('🔞 Pornography', InputReportReasonPornography(), 'This content contains illegal pornography'),
+    '5': ('👶 Child Abuse', InputReportReasonChildAbuse(), 'This content involves child abuse'),
+    '6': ('©️ Copyright', InputReportReasonCopyright(), 'This content violates copyright laws'),
+    '7': ('📋 Personal Details', InputReportReasonPersonalDetails(), 'This content exposes personal details without consent'),
+    '8': ('📝 Other', InputReportReasonOther(), 'This content violates Telegram Terms of Service'),
+    '9': ('💸 Scam', InputReportReasonOther(), 'This channel/post/user is involved in scam and fraud'),
+    '10': ('💊 Drugs', InputReportReasonIllegalDrugs(), 'This content promotes illegal drugs')
+}
 
-def gen_order_id():
-    return f"ORD-{datetime.now().strftime('%Y%m%d')}-{''.join(random.choices(string.ascii_uppercase + string.digits, k=6))}"
+INSTA_REPORT_REASONS = {
+    "1": ("🚫 Spam", 1, "This account is spamming"),
+    "2": ("❌ Scam", 4, "This account is a scam/fraud"),
+    "3": ("🔞 Nudity", 7, "This account posts nudity/sexual content"),
+    "4": ("🔪 Violence", 9, "This account promotes violence"),
+    "5": ("💊 Drugs", 11, "This account promotes illegal drugs"),
+    "6": ("🎭 Impersonation", 4, "This account impersonates someone"),
+    "7": ("💬 Harassment", 8, "This account is bullying/harassing"),
+    "8": ("©️ Copyright", 12, "This account violates copyright"),
+}
 
+DEFAULT_DATA = {
+    "admins": {},
+    "users": [],
+    "blocked": [],
+    "force_channels": [],
+    "admin_data": {},
+    "global_smtp_status": "on",
+    "send_today": 0,
+    "send_week": 0,
+    "today_date": "",
+    "week_number": "",
+    "bot_status": "on",
+    "user_lang": {},
+    "shared_sessions": [],
+    "last_report_time": {},
+    "total_reports": 0,
+    "support_tickets": {},
+    "active_report_group_msg": {}
+}
 
-def gen_req_id():
-    return f"TOP-{datetime.now().strftime('%Y%m%d%H%M%S')}-{random.randint(1000,9999)}"
-
-
-def gen_ref_code(uid):
-    return f"REF{str(uid)[-6:]}{random.randint(100, 999)}"
-
-
-def fmt(p):
-    return f"{int(p):,}"
-
-
-def user_display(uid, uname=None):
-    if uname:
-        return f"`{uid}` | @{uname}"
-    return f"`{uid}` | ندارد"
-
-
-STATE_KEYS = [
-    'awaiting_topup_amount', 'awaiting_topup_receipt', 'sending_config_for',
-    'awaiting_wallet_user', 'awaiting_wallet_amount', 'awaiting_add_admin',
-    'awaiting_remove_admin', 'awaiting_broadcast', 'awaiting_support',
-    'awaiting_product_name', 'awaiting_product_price', 'awaiting_product_stock',
-    'awaiting_product_configs', 'awaiting_stock_increase', 'awaiting_stock_decrease',
-    'awaiting_user_check', 'awaiting_ban_toggle', 'awaiting_search_user',
-    'awaiting_coupon_percent', 'awaiting_coupon_max', 'awaiting_coupon_code',
-    'awaiting_ref_bonus', 'awaiting_welcome_msg', 'awaiting_coupon_input',
-    'awaiting_order_track', 'awaiting_card_number', 'awaiting_card_holder',
-    'awaiting_app_name', 'awaiting_app_file', 'awaiting_apps_text',
-    'new_product_name', 'new_product_price', 'new_product_stock', 'new_card_number',
-    'wallet_target', 'editing_product_id', 'awaiting_edit_product',
-    'awaiting_increase_all', 'awaiting_decrease_all', 'topup_amount',
-    'new_app_name', 'awaiting_add_owner', 'awaiting_remove_owner',
-    'adding_config_pid', 'awaiting_config_add', 'awaiting_coupon_delete',
-    'awaiting_dm_user', 'awaiting_dm_text', 'dm_target_user',
-    'awaiting_help_text',
-    'awaiting_channel_id', 'awaiting_channel_link',
-    'awaiting_group_id', 'awaiting_group_link',
-    'awaiting_forced_message',
-    'awaiting_test_config_add', 'test_platform_target'
-]
-
-
-def clear_states(context):
-    for k in STATE_KEYS:
-        context.user_data.pop(k, None)
-
-
-async def send_long_message(update, text):
-    max_len = 4000
-    if len(text) <= max_len:
-        await update.message.reply_text(text)
-        return
-    parts = []
-    while len(text) > max_len:
-        split_at = text.rfind('\n', 0, max_len)
-        if split_at == -1:
-            split_at = max_len
-        parts.append(text[:split_at])
-        text = text[split_at:]
-    parts.append(text)
-    for part in parts:
-        await update.message.reply_text(part)
-
-
-class DataManager:
-    def __init__(self):
-        self.data = self.load_data()
-
-    def load_data(self):
+def normalize_users(users):
+    """لیست کاربران را یکتا و با نوع int برمی‌گرداند تا آمار تکراری نشود."""
+    seen = set()
+    result = []
+    for u in users:
         try:
-            response = supabase.table("bot_data").select("data").eq("id", 1).execute()
-            if response.data and len(response.data) > 0:
-                data = response.data[0]["data"]
-                data.setdefault("shop_status", {"is_open": True, "closed_message": "🚫 فروشگاه بسته است."})
-                data.setdefault("broadcast_history", [])
-                data.setdefault("banned_users", [])
-                data.setdefault("coupons", {})
-                data.setdefault("ref_settings", {"bonus": 5000, "min_purchase": 0, "enabled": True})
-                data.setdefault("welcome_msg", "🌟 به فروشگاه Zifo خوش آمدید!")
-                data.setdefault("cards", [])
-                data.setdefault("apps", [])
-                data.setdefault("admin_logs", [])
-                data.setdefault("apps_text", "📱 برای اتصال، از برنامه‌های زیر استفاده کن:")
+            val = int(u)
+        except (TypeError, ValueError):
+            continue
+        if val not in seen:
+            seen.add(val)
+            result.append(val)
+    return result
 
-                data.setdefault("test_configs", {
-                    "android": [],
-                    "ios": [],
-                    "windows": []
-                })
-
-                # 🔥 force_join (واقعی — از دیتابیس خونده می‌شه)
-                data.setdefault("force_join", {
-                    "enabled": False,
-                    "channel_id": "",
-                    "channel_link": "",
-                    "group_id": "",
-                    "group_link": "",
-                    "require_channel": False,
-                    "require_group": False,
-                    "message": "🔒 برای استفاده از ربات، ابتدا در کانال و گروه ما عضو شوید:"
-                })
-
-                db_owners = set(data.get("owners", []))
-                db_admins = set(data.get("admins", []))
-                data["owners"] = list(db_owners | set(OWNER_IDS))
-                data["admins"] = list(db_admins | set(DEFAULT_ADMIN_IDS))
-
-                self.data = data
-                self.save_data()
-                return data
-        except Exception as e:
-            logger.error(f"Supabase load error: {e}")
-        return self.create_empty()
-
-    def create_empty(self):
-        data = {
-            "owners": list(OWNER_IDS),
-            "admins": list(DEFAULT_ADMIN_IDS),
-            "products": [], "users": {},
-            "orders": [], "topup_requests": [], "broadcast_history": [],
-            "support_username": "@Zifo_support",
-            "user_help_text": "🎮 راهنمای خرید",
-            "banned_users": [], "coupons": {},
-            "ref_settings": {"bonus": 5000, "min_purchase": 0, "enabled": True},
-            "welcome_msg": "🌟 به فروشگاه Zifo خوش آمدید!",
-            "cards": [], "apps": [],
-            "admin_logs": [],
-            "test_configs": {"android": [], "ios": [], "windows": []},
-            "apps_text": "📱 برای اتصال، از برنامه‌های زیر استفاده کن:",
-            "shop_status": {"is_open": True, "closed_message": "🚫 فروشگاه بسته است."},
-            "force_join": {
-                "enabled": False,
-                "channel_id": "", "channel_link": "",
-                "group_id": "", "group_link": "",
-                "require_channel": False, "require_group": False,
-                "message": "🔒 برای استفاده از ربات، ابتدا در کانال و گروه ما عضو شوید:"
-            }
-        }
-        self.data = data
-        self.save_data()
+def load_data():
+    if not os.path.exists(DATA_FILE):
+        data = DEFAULT_DATA.copy()
+        save_data(data)
         return data
-
-    def save_data(self, data=None):
-        if data is None:
-            data = self.data
-        try:
-            response = supabase.table("bot_data").select("id").eq("id", 1).execute()
-            if response.data and len(response.data) > 0:
-                supabase.table("bot_data").update({"data": data}).eq("id", 1).execute()
+    try:
+        with open(DATA_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    for key, value in DEFAULT_DATA.items():
+        if key not in data:
+            if isinstance(value, list):
+                data[key] = []
+            elif isinstance(value, dict):
+                data[key] = {}
             else:
-                supabase.table("bot_data").insert({"data": data}).execute()
-        except Exception as e:
-            logger.error(f"Supabase save error: {e}")
-        self.data = data
+                data[key] = value
 
-    def get_user(self, uid):
-        uid = str(uid)
-        if uid not in self.data["users"]:
-            self.data["users"][uid] = {
-                "cart": [], "orders": [], "balance": 0,
-                "join_date": datetime.now().strftime('%Y-%m-%d'),
-                "username": "", "first_name": "",
-                "ref_code": gen_ref_code(uid),
-                "invited_by": None, "invited_count": 0,
-                "test_used": False
-            }
-            self.save_data()
-        u = self.data["users"][uid]
-        if "ref_code" not in u or not u["ref_code"]:
-            u["ref_code"] = gen_ref_code(uid)
-            self.save_data()
-        u.setdefault("test_used", False)
-        return u
+    def safe_list(k):
+        if not isinstance(data.get(k), list):
+            data[k] = []
 
-    def find_user_by_refcode(self, code):
-        for uid, u in self.data["users"].items():
-            if u.get("ref_code") == code:
-                return uid, u
-        return None, None
+    def safe_dict(k):
+        if not isinstance(data.get(k), dict):
+            data[k] = {}
 
-    def is_banned(self, uid):
-        return str(uid) in self.data.get("banned_users", [])
+    safe_list("users")
+    safe_list("blocked")
+    safe_list("force_channels")
+    safe_list("shared_sessions")
+    safe_dict("admin_data")
+    safe_dict("admins")
+    safe_dict("user_lang")
+    safe_dict("last_report_time")
+    safe_dict("support_tickets")
+    safe_dict("active_report_group_msg")
 
-    def ban(self, uid):
-        uid = str(uid)
-        if uid not in self.data["banned_users"]:
-            self.data["banned_users"].append(uid)
-            self.save_data()
-            return True
-        return False
+    data["users"] = normalize_users(data.get("users", []))
 
-    def unban(self, uid):
-        uid = str(uid)
-        if uid in self.data["banned_users"]:
-            self.data["banned_users"].remove(uid)
-            self.save_data()
-            return True
-        return False
+    if not isinstance(data.get("send_today"), int):
+        data["send_today"] = 0
+    if not isinstance(data.get("send_week"), int):
+        data["send_week"] = 0
+    if not isinstance(data.get("total_reports"), int):
+        data["total_reports"] = 0
+    if not isinstance(data.get("today_date"), str):
+        data["today_date"] = ""
+    if not isinstance(data.get("week_number"), str):
+        data["week_number"] = ""
+    if data.get("global_smtp_status") not in ("on", "off"):
+        data["global_smtp_status"] = "on"
+    if data.get("bot_status") not in ("on", "off"):
+        data["bot_status"] = "on"
 
-    def is_owner(self, uid):
-        return str(uid) in self.data["owners"]
+    if "admins" in data:
+        for uid_str in list(data["admins"].keys()):
+            info = data["admins"][uid_str]
+            if isinstance(info.get("expires"), str):
+                try:
+                    info["expires"] = datetime.fromisoformat(info["expires"])
+                except:
+                    info["expires"] = datetime.now(pytz.timezone('Asia/Tehran'))
+            if isinstance(info.get("activated"), str):
+                try:
+                    info["activated"] = datetime.fromisoformat(info["activated"])
+                except:
+                    info["activated"] = datetime.now(pytz.timezone('Asia/Tehran'))
 
-    def is_admin(self, uid):
-        uid = str(uid)
-        return uid in self.data["owners"] or uid in self.data["admins"]
-
-    def add_admin(self, uid):
-        uid = str(uid)
-        if uid not in self.data["admins"] and uid not in self.data["owners"]:
-            self.data["admins"].append(uid)
-            self.save_data()
-            return True
-        return False
-
-    def remove_admin(self, uid):
-        uid = str(uid)
-        if uid in self.data["admins"]:
-            self.data["admins"].remove(uid)
-            self.save_data()
-            return True
-        return False
-
-    def add_owner(self, uid):
-        uid = str(uid)
-        if uid not in self.data["owners"]:
-            self.data["owners"].append(uid)
-            if uid in self.data["admins"]:
-                self.data["admins"].remove(uid)
-            self.save_data()
-            return True
-        return False
-
-    def remove_owner(self, uid):
-        uid = str(uid)
-        if uid in self.data["owners"]:
-            if len(self.data["owners"]) <= 1:
-                return False
-            self.data["owners"].remove(uid)
-            self.save_data()
-            return True
-        return False
-
-    def get_owners_list(self):
-        return list(self.data.get("owners", []))
-
-    def get_admins_list(self):
-        return list(self.data.get("admins", []))
-
-    def is_source_owner(self, uid):
-        return str(uid) in OWNER_IDS
-
-    def is_source_admin(self, uid):
-        return str(uid) in DEFAULT_ADMIN_IDS
-
-    def add_admin_log(self, actor_id, target_id, action):
-        self.data.setdefault("admin_logs", [])
-        self.data["admin_logs"].append({
-            "actor": str(actor_id),
-            "target": str(target_id),
-            "action": action,
-            "date": datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    for uid_str in data.get("admins", {}):
+        data.setdefault("admin_data", {}).setdefault(uid_str, {
+            "smtp": [],
+            "active_senders": [],
+            "recipients": []
         })
-        if len(self.data["admin_logs"]) > 200:
-            self.data["admin_logs"] = self.data["admin_logs"][-200:]
-        self.save_data()
 
-    def get_admin_logs(self, limit=30):
-        logs = self.data.get("admin_logs", [])
-        return logs[-limit:][::-1]
+    for oid in OWNER_IDS:
+        data.setdefault("admin_data", {}).setdefault(str(oid), {
+            "smtp": [],
+            "active_senders": [],
+            "recipients": []
+        })
 
-    def get_product(self, pid):
-        return next((p for p in self.data["products"] if p["id"] == pid), None)
+    return data
 
-    def add_product(self, product):
-        new_id = max((p["id"] for p in self.data["products"]), default=0) + 1
-        product["id"] = new_id
-        product.setdefault("stock", 0)
-        product.setdefault("description", "")
-        product.setdefault("configs", [])
-        product["created_at"] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        self.data["products"].append(product)
-        self.save_data()
-        return new_id
+def save_data(data):
+    data_to_save = data.copy()
+    if "users" in data_to_save:
+        data_to_save["users"] = normalize_users(data_to_save["users"])
+    if "admins" in data_to_save:
+        admins_copy = {}
+        for uid_str, info in data_to_save["admins"].items():
+            info_copy = info.copy()
+            if isinstance(info_copy.get("expires"), datetime):
+                info_copy["expires"] = info_copy["expires"].isoformat()
+            if isinstance(info_copy.get("activated"), datetime):
+                info_copy["activated"] = info_copy["activated"].isoformat()
+            admins_copy[uid_str] = info_copy
+        data_to_save["admins"] = admins_copy
+    try:
+        with open(DATA_FILE, "w", encoding="utf-8") as f:
+            json.dump(data_to_save, f, ensure_ascii=False, indent=4)
+    except:
+        pass
 
-    def update_product(self, pid, updates):
-        for p in self.data["products"]:
-            if p["id"] == pid:
-                p.update(updates)
-                self.save_data()
-                return True
+def is_owner(user_id):
+    return user_id in OWNER_IDS
+
+def is_admin(user_id):
+    data = load_data()
+    admins = data.get("admins", {})
+    if str(user_id) not in admins:
+        return False
+    try:
+        tehran = pytz.timezone('Asia/Tehran')
+        now = datetime.now(tehran)
+        expires = admins[str(user_id)]["expires"]
+        if expires.tzinfo is None:
+            expires = tehran.localize(expires)
+        return expires > now
+    except:
         return False
 
-    def delete_product(self, pid):
-        before = len(self.data["products"])
-        self.data["products"] = [p for p in self.data["products"] if p["id"] != pid]
-        if len(self.data["products"]) != before:
-            self.save_data()
-            return True
-        return False
+def can_telegram_reporter(user_id):
+    return is_owner(user_id) or is_admin(user_id)
 
-    def adjust_stock(self, pid, delta):
-        p = self.get_product(pid)
-        if p:
-            p["stock"] = max(0, p.get("stock", 0) + delta)
-            self.save_data()
-            return True
-        return False
+def get_user_lang(user_id):
+    data = load_data()
+    return data.get("user_lang", {}).get(str(user_id), None)
 
-    def add_order(self, order):
-        oid = gen_order_id()
-        order["order_id"] = oid
-        order["date"] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        self.data["orders"].append(order)
-        u = self.get_user(order["user_id"])
-        u["orders"].append(oid)
-        self.save_data()
-        return oid
+def set_user_lang(user_id, lang):
+    data = load_data()
+    data.setdefault("user_lang", {})[str(user_id)] = lang
+    save_data(data)
 
-    def get_order(self, oid):
-        return next((o for o in self.data["orders"] if o["order_id"] == oid), None)
+def is_blocked(user_id):
+    data = load_data()
+    return str(user_id) in [str(x) for x in data.get("blocked", [])]
 
-    def update_order(self, oid, updates):
-        o = self.get_order(oid)
-        if o:
-            o.update(updates)
-            self.save_data()
-            return True
-        return False
+def get_admin_data(user_id):
+    data = load_data()
+    admin_data = data.get("admin_data", {})
+    uid = str(user_id)
+    if uid not in admin_data:
+        admin_data[uid] = {"smtp": [], "active_senders": [], "recipients": []}
+        save_data(data)
+    return admin_data[uid]
 
-    def get_user_orders(self, uid):
-        uid = str(uid)
-        return [o for o in self.data["orders"] if o.get("user_id") == uid]
+def get_admin_sessions_dir(admin_id):
+    d = os.path.join(ADMIN_SESSIONS_DIR, str(admin_id))
+    os.makedirs(d, exist_ok=True)
+    return d
 
-    def add_topup(self, req):
-        rid = gen_req_id()
-        req["request_id"] = rid
-        req["date"] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        req["status"] = "pending"
-        self.data["topup_requests"].append(req)
-        self.save_data()
-        return rid
+def get_all_sessions():
+    sessions = []
+    if os.path.exists(ADMIN_SESSIONS_DIR):
+        for admin_id_str in os.listdir(ADMIN_SESSIONS_DIR):
+            admin_dir = os.path.join(ADMIN_SESSIONS_DIR, admin_id_str)
+            if os.path.isdir(admin_dir):
+                for f in os.listdir(admin_dir):
+                    if f.endswith('.session'):
+                        sessions.append((admin_id_str, f))
+    return sessions
 
-    def get_topup(self, rid):
-        return next((r for r in self.data["topup_requests"] if r["request_id"] == rid), None)
+def get_user_sessions(user_id, force_refresh=False):
+    cache_attr = "session_cache_" + str(user_id)
+    if not hasattr(get_user_sessions, cache_attr) or force_refresh:
+        sessions = get_all_sessions()
+        unique_sessions = []
+        seen = set()
+        for admin_id, filename in sessions:
+            key = admin_id + ":" + filename
+            if key not in seen:
+                seen.add(key)
+                unique_sessions.append((admin_id, filename))
+        setattr(get_user_sessions, cache_attr, unique_sessions)
+    return getattr(get_user_sessions, cache_attr)
 
-    def update_topup(self, rid, updates):
-        r = self.get_topup(rid)
-        if r:
-            r.update(updates)
-            self.save_data()
-            return True
-        return False
+def clear_user_cache(user_id=None):
+    if user_id:
+        cache_attr = "session_cache_" + str(user_id)
+        if hasattr(get_user_sessions, cache_attr):
+            delattr(get_user_sessions, cache_attr)
+    else:
+        for attr in list(get_user_sessions.__dict__.keys()):
+            if attr.startswith("session_cache_"):
+                delattr(get_user_sessions, attr)
 
-    def add_to_cart(self, uid, pid):
-        u = self.get_user(uid)
-        p = self.get_product(pid)
-        if not p or p.get("stock", 0) <= 0:
-            return False
-        if any(i["id"] == pid for i in u["cart"]):
-            return False
-        u["cart"].append({"id": p["id"], "name": p["name"], "price": p["price"]})
-        self.save_data()
+USER_STATE = {}
+
+async def test_smtp_connection(email, app_password):
+    try:
+        server = smtplib.SMTP("smtp.gmail.com", 587, timeout=15)
+        server.ehlo()
+        server.starttls()
+        server.login(email, app_password)
+        server.quit()
         return True
-
-    def remove_from_cart(self, uid, idx):
-        u = self.get_user(uid)
-        if 0 <= idx < len(u["cart"]):
-            u["cart"].pop(idx)
-            self.save_data()
-            return True
+    except:
         return False
 
-    def clear_cart(self, uid):
-        u = self.get_user(uid)
-        u["cart"] = []
-        self.save_data()
+def send_email_sync(sender_email, password, to_email, subject, body):
+    server = None
+    try:
+        msg = MIMEText(body, "plain", "utf-8")
+        msg["From"] = sender_email
+        msg["To"] = to_email
+        msg["Subject"] = subject
+        server = smtplib.SMTP("smtp.gmail.com", 587)
+        server.starttls()
+        server.login(sender_email, password)
+        server.sendmail(sender_email, to_email, msg.as_string())
+        return True, None
+    except Exception as e:
+        return False, str(e)
+    finally:
+        if server:
+            try:
+                server.quit()
+            except:
+                pass
 
-    def cart_total(self, uid):
-        return sum(i["price"] for i in self.get_user(uid)["cart"])
+def calculate_estimated_time(num_accounts, reports_per_account, targets_count=1, delay_seconds=5):
+    total_reports = num_accounts * reports_per_account * targets_count
+    total_time = total_reports * delay_seconds
+    total_time += (num_accounts - 1) * targets_count * 3
+    total_time += (targets_count - 1) * 2
+    total_time += num_accounts * targets_count * 5
+    return total_time
 
-    def cart_items(self, uid):
-        return self.get_user(uid)["cart"]
+def format_time(seconds):
+    if seconds < 60:
+        return str(int(seconds)) + " ثانیه"
+    elif seconds < 3600:
+        minutes = seconds // 60
+        secs = int(seconds % 60)
+        if secs > 0:
+            return str(int(minutes)) + " دقیقه و " + str(secs) + " ثانیه"
+        return str(int(minutes)) + " دقیقه"
+    else:
+        hours = seconds // 3600
+        minutes = (seconds % 3600) // 60
+        if minutes > 0:
+            return str(int(hours)) + " ساعت و " + str(int(minutes)) + " دقیقه"
+        return str(int(hours)) + " ساعت"
 
-    def increase_all(self, amount):
-        n = 0
-        for uid in self.data["users"]:
-            u = self.get_user(uid)
-            u["balance"] = u.get("balance", 0) + amount
-            n += 1
-        self.save_data()
-        return n
+async def resolve_entity(client, target, op_type="report"):
+    try:
+        target = target.strip()
 
-    def decrease_all(self, amount):
-        n = 0
-        for uid in self.data["users"]:
-            u = self.get_user(uid)
-            u["balance"] = max(0, u.get("balance", 0) - amount)
-            n += 1
-        self.save_data()
-        return n
+        if target.startswith("@"):
+            try:
+                entity = await client.get_entity(target)
+                return entity
+            except:
+                try:
+                    entity = await client.get_input_entity(target)
+                    return entity
+                except:
+                    return None
 
-    def add_broadcast(self, sent_msgs, text):
-        self.data.setdefault("broadcast_history", [])
-        self.data["broadcast_history"].append({
-            "sent_messages": sent_msgs, "text": text[:100],
-            "date": datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        })
-        if len(self.data["broadcast_history"]) > 3:
-            self.data["broadcast_history"] = self.data["broadcast_history"][-3:]
-        self.save_data()
+        if "t.me" in target or "telegram.me" in target:
+            clean = target.replace("https://", "").replace("http://", "")
+            clean = clean.replace("t.me/", "").replace("telegram.me/", "")
 
-    def get_broadcast_history(self):
-        return self.data.get("broadcast_history", [])
+            if "/" in clean:
+                parts = clean.split("/")
+                channel_username = parts[0]
+                try:
+                    entity = await client.get_entity("@" + channel_username)
+                    return entity
+                except:
+                    return None
+            else:
+                try:
+                    entity = await client.get_entity("@" + clean)
+                    return entity
+                except:
+                    return None
 
-    def get_coupons(self):
-        return self.data.get("coupons", {})
+        if "joinchat" in target or "+" in target:
+            try:
+                result = await client(CheckChatInviteRequest(target))
+                if result.chat:
+                    return result.chat
+            except:
+                return None
 
-    def add_coupon(self, code, percent, max_uses):
-        self.data.setdefault("coupons", {})
-        self.data["coupons"][code.upper()] = {
-            "percent": percent, "max_uses": max_uses, "used": 0,
-            "created": datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        }
-        self.save_data()
-
-    def delete_coupon(self, code):
-        if code.upper() in self.data.get("coupons", {}):
-            del self.data["coupons"][code.upper()]
-            self.save_data()
-            return True
-        return False
-
-    def use_coupon(self, code):
-        coupons = self.data.get("coupons", {})
-        code = code.upper()
-        if code in coupons:
-            c = coupons[code]
-            if c["used"] < c["max_uses"] or c["max_uses"] == 0:
-                c["used"] += 1
-                self.save_data()
-                return True
-        return False
-
-    def get_ref_settings(self):
-        return self.data.get("ref_settings", {"bonus": 5000, "min_purchase": 0, "enabled": True})
-
-    def set_ref_settings(self, bonus, min_purchase, enabled):
-        self.data["ref_settings"] = {"bonus": bonus, "min_purchase": min_purchase, "enabled": enabled}
-        self.save_data()
-
-    def process_referral(self, new_uid, ref_code):
-        settings = self.get_ref_settings()
-        if not settings.get("enabled", True):
+        try:
+            entity = await client.get_entity(target)
+            return entity
+        except:
             return None
-        inviter_uid, inviter = self.find_user_by_refcode(ref_code)
-        if not inviter_uid or inviter_uid == new_uid:
-            return None
-        new_user = self.get_user(new_uid)
-        if new_user.get("invited_by"):
-            return None
-        new_user["invited_by"] = inviter_uid
-        inviter["invited_count"] = inviter.get("invited_count", 0) + 1
-        bonus = settings.get("bonus", 5000)
-        inviter["balance"] = inviter.get("balance", 0) + bonus
-        self.save_data()
-        return {"inviter_uid": inviter_uid, "bonus": bonus}
 
-    def get_daily_stats(self, days=7):
-        result = []
-        today = datetime.now().date()
-        for i in range(days - 1, -1, -1):
-            day = today - timedelta(days=i)
-            day_str = day.strftime('%Y-%m-%d')
-            orders = [o for o in self.data["orders"]
-                      if o.get("date", "").startswith(day_str) and o.get("status") == "completed"]
-            revenue = sum(o["total"] for o in orders)
-            result.append({"date": day_str, "orders": len(orders), "revenue": revenue})
-        return result
-
-    def get_test_configs(self):
-        self.data.setdefault("test_configs", {"android": [], "ios": [], "windows": []})
-        return self.data["test_configs"]
-
-    def add_test_config(self, platform, config_text):
-        tc = self.get_test_configs()
-        tc.setdefault(platform, [])
-        tc[platform].append({
-            "text": config_text,
-            "added": datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        })
-        self.data["test_configs"] = tc
-        self.save_data()
-
-    def remove_test_config(self, platform, idx):
-        tc = self.get_test_configs()
-        if platform in tc and 0 <= idx < len(tc[platform]):
-            removed = tc[platform].pop(idx)
-            self.data["test_configs"] = tc
-            self.save_data()
-            return removed
+    except Exception as e:
+        logger.error("resolve_entity error: " + str(e))
         return None
 
-    def clear_test_configs(self, platform):
-        tc = self.get_test_configs()
-        if platform in tc:
-            count = len(tc[platform])
-            tc[platform] = []
-            self.data["test_configs"] = tc
-            self.save_data()
-            return count
-        return 0
+async def perform_real_report(client, entity, reason, message, count=1, delay_seconds=5):
+    successes = 0
+    failures = 0
 
-    # =========================================================
-    #             🔒 FORCE JOIN (واقعی)
-    # =========================================================
-    def get_force_join(self):
-        fj = self.data.get("force_join", {})
-        return {
-            "enabled": bool(fj.get("enabled", False)),
-            "channel_id": fj.get("channel_id", "") or "",
-            "channel_link": fj.get("channel_link", "") or "",
-            "group_id": fj.get("group_id", "") or "",
-            "group_link": fj.get("group_link", "") or "",
-            "require_channel": bool(fj.get("require_channel", False)),
-            "require_group": bool(fj.get("require_group", False)),
-            "message": fj.get("message", "🔒 برای استفاده از ربات، ابتدا در کانال و گروه ما عضو شوید:")
-        }
+    if not entity:
+        return 0, 1
 
-    def set_force_join(self, updates):
-        fj = self.data.setdefault("force_join", {})
-        fj.update(updates)
-        self.save_data()
-
-    def is_force_join_active(self):
-        fj = self.get_force_join()
-        if not fj["enabled"]:
-            return False
-        return (fj["require_channel"] and fj["channel_id"]) or (fj["require_group"] and fj["group_id"])
-
-
-dm = DataManager()
-
-
-async def safe_edit(message, text, markup=None, reply_markup=None):
-    final_markup = reply_markup or markup
     try:
-        await message.edit_text(text, reply_markup=final_markup)
-        return True
-    except Exception as e:
-        err = str(e).lower()
-        if "not modified" in err or "message to edit" in err or "can't be edited" in err:
-            return False
-        logger.error(f"edit err: {e}")
         try:
-            await message.reply_text(text, reply_markup=final_markup)
-        except Exception:
-            pass
-        return False
+            input_peer = await client.get_input_entity(entity)
+        except:
+            entity = await client.get_entity(entity)
+            input_peer = await client.get_input_entity(entity)
 
-
-async def answer_cb(q, text="", show_alert=False):
-    try:
-        await q.answer(text, show_alert=show_alert)
-    except Exception:
-        pass
-
-
-# =========================================================
-#             🔒 بررسی عضویت اجباری (فعال)
-# =========================================================
-
-async def check_membership(bot, user_id):
-    """بررسی می‌کنه کاربر عضو کانال/گروه هست یا نه.
-    Returns: (is_ok: bool, missing_list: list of ('channel'/'group', link))
-    """
-    fj = dm.get_force_join()
-    if not fj["enabled"]:
-        return True, []
-
-    missing = []
-
-    if fj["require_channel"] and fj["channel_id"]:
-        try:
-            member = await bot.get_chat_member(chat_id=fj["channel_id"], user_id=int(user_id))
-            if member.status in ("left", "kicked"):
-                missing.append(("channel", fj["channel_link"]))
-        except TelegramError as e:
-            logger.error(f"Channel check error: {e}")
-
-    if fj["require_group"] and fj["group_id"]:
-        try:
-            member = await bot.get_chat_member(chat_id=fj["group_id"], user_id=int(user_id))
-            if member.status in ("left", "kicked"):
-                missing.append(("group", fj["group_link"]))
-        except TelegramError as e:
-            logger.error(f"Group check error: {e}")
-
-    return (len(missing) == 0), missing
-
-
-async def send_force_join_message(msg, bot, user_id):
-    fj = dm.get_force_join()
-    ok, missing = await check_membership(bot, user_id)
-    if ok:
-        return True
-
-    text = fj["message"] + "\n\n"
-    kb = []
-    for kind, link in missing:
-        label = "📢 عضویت در کانال" if kind == "channel" else "👥 عضویت در گروه"
-        if link:
-            kb.append([InlineKeyboardButton(label, url=link)])
-    kb.append([InlineKeyboardButton("✅ عضو شدم، بررسی کن", callback_data="check_join")])
-
-    await msg.reply_text(text, reply_markup=InlineKeyboardMarkup(kb))
-    return False
-
-
-async def check_join_callback(upd, ctx):
-    q = upd.callback_query
-    user_id = q.from_user.id
-    await answer_cb(q)
-
-    ok, missing = await check_membership(ctx.bot, user_id)
-    if ok:
-        await main_menu(upd, ctx)
-    else:
-        await q.answer("❌ هنوز عضو نشدی!", show_alert=True)
-
-
-def main_kb(uid):
-    kb = [
-        ["🛍️ مشاهده محصولات"],
-        ["🛒 سبد خرید من", "👤 حساب کاربری"],
-        ["💰 کیف پول", "📱 برنامه‌های اتصال"],
-        ["🧪 تست رایگان", "🎁 دعوت دوستان"],
-        ["📜 سفارش‌های من", "🔍 پیگیری سفارش"],
-        ["📞 پشتیبانی", "ℹ️ راهنما"],
-    ]
-    if dm.is_admin(uid):
-        kb.append(["⚙️ پنل مدیریت"])
-    return ReplyKeyboardMarkup(kb, resize_keyboard=True)
-
-
-# =========================================================
-#                     منوی اصلی
-# =========================================================
-
-async def main_menu(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        user = upd.from_user
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-        user = upd.effective_user
-
-    clear_states(ctx)
-    uid = str(user.id)
-    if dm.is_banned(uid):
-        await msg.reply_text("🚫 مسدود هستی.")
-        return
-
-    welcome = dm.data.get("welcome_msg", "🌟 به فروشگاه Zifo خوش آمدید!")
-    await msg.reply_text(welcome, reply_markup=main_kb(uid))
-
-
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    clear_states(context)
-    user = update.effective_user
-    uid = str(user.id)
-
-    # 🔒 بررسی عضویت اجباری
-    if dm.is_force_join_active():
-        ok, _ = await check_membership(context.bot, uid)
-        if not ok:
-            await send_force_join_message(update.message, context.bot, uid)
-            return
-
-    if context.args and len(context.args) > 0:
-        ref_code = context.args[0]
-        result = dm.process_referral(uid, ref_code)
-        if result:
+        for i in range(count):
             try:
-                await context.bot.send_message(
-                    result["inviter_uid"],
-                    f"🎁 یه کاربر با لینک دعوتت عضو شد!\n💰 {fmt(result['bonus'])} تومان به کیف پولت اضافه شد."
-                )
-            except Exception:
-                pass
+                result = await client(ReportPeerRequest(
+                    peer=input_peer,
+                    reason=reason,
+                    message=message
+                ))
+                successes += 1
+                logger.info("Report success: " + str(entity) + " - " + str(i + 1))
 
-    u = dm.get_user(uid)
-    u["username"] = user.username or ""
-    u["first_name"] = user.first_name or ""
-    dm.save_data()
-    await main_menu(update, context)
+            except errors.FloodWaitError as e:
+                wait_time = min(e.seconds, 30)
+                logger.warning("Flood wait: " + str(e.seconds) + "s, waiting " + str(wait_time) + "s")
+                await asyncio.sleep(wait_time)
+                try:
+                    result = await client(ReportPeerRequest(
+                        peer=input_peer,
+                        reason=reason,
+                        message=message
+                    ))
+                    successes += 1
+                except:
+                    failures += 1
 
+            except errors.ChatAdminRequiredError:
+                failures += 1
+                break
 
-async def cancel(update: Update, context):
-    clear_states(context)
-    await main_menu(update, context)
+            except errors.PeerIdInvalidError:
+                failures += 1
+                break
 
+            except Exception as e:
+                logger.error("Report attempt " + str(i + 1) + " failed: " + str(e))
+                try:
+                    await asyncio.sleep(2)
+                    result = await client(ReportRequest(
+                        peer=input_peer,
+                        id=[],
+                        reason=reason,
+                        message=message
+                    ))
+                    successes += 1
+                except:
+                    failures += 1
 
-# =========================================================
-#             🧪 تست رایگان
-# =========================================================
+            if i < count - 1:
+                actual_delay = random.uniform(delay_seconds, delay_seconds + 1.5)
+                await asyncio.sleep(actual_delay)
 
-async def test_free_menu(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        user = upd.from_user
-        await answer_cb(upd)
-        is_callback = True
-    else:
-        msg = upd.message
-        user = upd.effective_user
-        is_callback = False
+    except Exception as e:
+        logger.error("perform_real_report error: " + str(e))
+        failures += 1
 
-    uid = str(user.id)
-    if dm.is_banned(uid):
-        await msg.reply_text("🚫 مسدود هستی.")
-        return
+    return successes, failures
 
-    u = dm.get_user(uid)
-    if u.get("test_used"):
-        text = (
-            "❌ **شما قبلاً از تست رایگان استفاده کردید!**\n"
-            "━━━━━━━━━━━━━━━\n\n"
-            "🎯 هر کاربر فقط **یک بار** می‌تونه تست رایگان بگیره.\n\n"
-            "🛍️ برای ادامه، از فروشگاه خرید کن."
-        )
-        kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("🛍️ مشاهده محصولات", callback_data="products_back")],
-            [InlineKeyboardButton("🔙 بازگشت", callback_data="back_menu")]
-        ])
-        if is_callback:
-            await safe_edit(msg, text, reply_markup=kb)
-        else:
-            await msg.reply_text(text, reply_markup=kb)
-        return
-
-    text = (
-        "🧪 **تست رایگان کانفیگ**\n"
-        "━━━━━━━━━━━━━━━\n\n"
-        "🎁 می‌تونی **یک بار** کانفیگ تستی ما رو امتحان کنی\n"
-        "✅ سرعت، پینگ و کیفیت رو ببین\n"
-        "🚀 اگه راضی بودی، از فروشگاه خرید کن\n\n"
-        "📱 **پلتفرم خودت رو انتخاب کن:**"
-    )
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("📱 اندروید", callback_data="test_android")],
-        [InlineKeyboardButton("🍎 iOS", callback_data="test_ios")],
-        [InlineKeyboardButton("💻 ویندوز", callback_data="test_windows")],
-        [InlineKeyboardButton("🔙 بازگشت", callback_data="back_menu")]
-    ])
-
-    if is_callback:
-        await safe_edit(msg, text, reply_markup=kb)
-    else:
-        await msg.reply_text(text, reply_markup=kb)
-
-
-async def test_give_config(upd, ctx, platform):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        user = upd.from_user
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-        user = upd.effective_user
-
-    uid = str(user.id)
-    u = dm.get_user(uid)
-
-    if u.get("test_used"):
-        await answer_cb(upd, "❌ قبلاً استفاده کردی!", show_alert=True)
-        await test_free_menu(upd, ctx)
-        return
-
-    tc = dm.get_test_configs()
-    configs = tc.get(platform, [])
-
-    if not configs:
-        text = (
-            f"❌ **متأسفانه کانفیگ تستی برای این پلتفرم موجود نیست.**\n\n"
-            f"📱 پلتفرم: {platform.title()}\n"
-            f"⏳ لطفاً بعداً امتحان کن یا با پشتیبانی در تماس باش."
-        )
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="test_menu")]])
-        await safe_edit(msg, text, reply_markup=kb)
-        return
-
-    chosen = random.choice(configs)
-
-    u["test_used"] = True
-    dm.save_data()
-
-    platform_name = {"android": "📱 اندروید", "ios": "🍎 iOS", "windows": "💻 ویندوز"}.get(platform, platform)
-
-    text = (
-        f"🎁 **کانفیگ تست شما آماده است!**\n"
-        f"━━━━━━━━━━━━━━━\n"
-        f"{platform_name}\n"
-        f"━━━━━━━━━━━━━━━\n\n"
-        f"```\n{chosen['text']}\n```\n"
-        f"━━━━━━━━━━━━━━━\n\n"
-        f"📌 **راهنمای استفاده:**\n"
-        f"1. کانفیگ بالا رو کپی کن\n"
-        f"2. توی اپ (v2rayNG / Streisand / etc) پیست کن\n"
-        f"3. وصل شو و تست کن\n\n"
-        f"⚠️ این تست فقط **یک بار** بود.\n"
-        f"🚀 اگه راضی بودی از فروشگاه خرید کن!"
-    )
-
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("🛍️ مشاهده محصولات", callback_data="products_back")],
-        [InlineKeyboardButton("🔙 بازگشت به منو", callback_data="back_menu")]
-    ])
-
+async def join_channel_smart(client, entity):
     try:
-        await safe_edit(msg, text, reply_markup=kb)
-    except Exception:
-        await msg.reply_text(text, reply_markup=kb)
-
-    ud = user_display(uid, u.get("username", ""))
-    for aid in dm.data["owners"] + dm.data["admins"]:
-        try:
-            await ctx.bot.send_message(
-                int(aid),
-                f"🧪 **تست رایگان داده شد**\n"
-                f"👤 {ud}\n"
-                f"📛 {u.get('first_name', '-')}\n"
-                f"📱 پلتفرم: {platform_name}"
-            )
-        except Exception:
-            pass
-
-
-# =========================================================
-#             🎛️ مدیریت کانفیگ‌های تست
-# =========================================================
-
-async def test_manage_menu(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        user = upd.from_user
-        await answer_cb(upd)
-        is_callback = True
-    else:
-        msg = upd.message
-        user = upd.effective_user
-        is_callback = False
-
-    if not dm.is_owner(user.id):
-        await msg.reply_text("❌ فقط مالکین دسترسی دارن.")
-        return
-
-    tc = dm.get_test_configs()
-    text = (
-        f"🧪 **مدیریت کانفیگ‌های تست**\n"
-        f"━━━━━━━━━━━━━━━\n\n"
-        f"📱 اندروید: **{len(tc.get('android', []))}** کانفیگ\n"
-        f"🍎 iOS: **{len(tc.get('ios', []))}** کانفیگ\n"
-        f"💻 ویندوز: **{len(tc.get('windows', []))}** کانفیگ\n"
-        f"━━━━━━━━━━━━━━━\n\n"
-        f"💡 کاربر با دکمه «🧪 تست رایگان»\n"
-        f"یه کانفیگ رندوم از این لیست دریافت می‌کنه."
-    )
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton(f"📱 اندروید ({len(tc.get('android', []))})", callback_data="testm_android")],
-        [InlineKeyboardButton(f"🍎 iOS ({len(tc.get('ios', []))})", callback_data="testm_ios")],
-        [InlineKeyboardButton(f"💻 ویندوز ({len(tc.get('windows', []))})", callback_data="testm_windows")],
-        [InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")]
-    ])
-
-    if is_callback:
-        await safe_edit(msg, text, reply_markup=kb)
-    else:
-        await msg.reply_text(text, reply_markup=kb)
-
-
-async def test_manage_platform(upd, ctx, platform):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-
-    tc = dm.get_test_configs()
-    configs = tc.get(platform, [])
-    platform_name = {"android": "📱 اندروید", "ios": "🍎 iOS", "windows": "💻 ویندوز"}.get(platform, platform)
-
-    text = f"🧪 **مدیریت کانفیگ‌های {platform_name}**\n━━━━━━━━━━━━━━━\n\n"
-    if not configs:
-        text += "❌ هیچ کانفیگی ثبت نشده."
-    else:
-        for i, c in enumerate(configs, 1):
-            preview = c['text'][:60] + "..." if len(c['text']) > 60 else c['text']
-            text += f"{i}. `{preview}`\n   📅 {c.get('added', '')[:10]}\n\n"
-
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("➕ افزودن کانفیگ", callback_data=f"testadd_{platform}")],
-        [InlineKeyboardButton("🗑️ حذف کانفیگ", callback_data=f"testdel_{platform}")],
-        [InlineKeyboardButton("🧹 حذف همه", callback_data=f"testclr_{platform}")],
-        [InlineKeyboardButton("🔙 بازگشت", callback_data="test_manage")]
-    ])
-    await safe_edit(msg, text, reply_markup=kb)
-
-
-async def test_add_prompt(upd, ctx, platform):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    clear_states(ctx)
-    ctx.user_data['awaiting_test_config_add'] = True
-    ctx.user_data['test_platform_target'] = platform
-    platform_name = {"android": "📱 اندروید", "ios": "🍎 iOS", "windows": "💻 ویندوز"}.get(platform, platform)
-    await msg.reply_text(
-        f"➕ **افزودن کانفیگ تست — {platform_name}**\n\n"
-        f"متن کانفیگ رو بفرست:\n"
-        f"(vless://... یا vmess://... یا هر متن دیگه)\n\n"
-        f"برای انصراف /cancel"
-    )
-
-
-async def handle_test_config_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_test_config_add'):
-        return False
-    platform = context.user_data.get('test_platform_target', 'android')
-    text = update.message.text.strip()
-    if not text:
-        await update.message.reply_text("❌ متن خالیه.")
+        await client(JoinChannelRequest(entity))
+        await asyncio.sleep(random.uniform(1, 3))
         return True
+    except errors.UserAlreadyParticipantError:
+        return True
+    except errors.InviteRequestSentError:
+        return True
+    except errors.FloodWaitError as e:
+        if e.seconds < 60:
+            await asyncio.sleep(e.seconds)
+            try:
+                await client(JoinChannelRequest(entity))
+                return True
+            except:
+                return False
+        return False
+    except:
+        return False
 
-    dm.add_test_config(platform, text)
-    platform_name = {"android": "📱 اندروید", "ios": "🍎 iOS", "windows": "💻 ویندوز"}.get(platform, platform)
-    clear_states(context)
-    await update.message.reply_text(
-        f"✅ کانفیگ به {platform_name} اضافه شد.\n\n"
-        f"📊 تعداد کل: {len(dm.get_test_configs().get(platform, []))}"
-    )
+async def validate_phone_number(phone):
+    if not phone.startswith('+'):
+        return False
+    clean = phone.replace(' ', '').replace('-', '').replace('(', '').replace(')', '')
+    if len(clean) < 8 or len(clean) > 15:
+        return False
+    if not clean[1:].isdigit():
+        return False
     return True
 
+# =============== INSTAGRAM HELPERS ===============
 
-async def test_del_menu(upd, ctx, platform):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
+def insta_accounts_path():
+    return os.path.join(INSTAGRAM_SESSIONS_DIR, "accounts.json")
 
-    tc = dm.get_test_configs()
-    configs = tc.get(platform, [])
-    if not configs:
-        await msg.reply_text("❌ کانفیگی نیست.")
-        return
+def load_insta_accounts():
+    p = insta_accounts_path()
+    if not os.path.exists(p):
+        return {}
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except:
+        return {}
 
-    kb = []
-    for i, c in enumerate(configs):
-        preview = c['text'][:40] + "..." if len(c['text']) > 40 else c['text']
-        kb.append([InlineKeyboardButton(f"❌ {i+1}. {preview}", callback_data=f"testdelok_{platform}_{i}")])
-    kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data=f"testm_{platform}")])
+def save_insta_accounts(accs):
+    with open(insta_accounts_path(), "w", encoding="utf-8") as f:
+        json.dump(accs, f, ensure_ascii=False, indent=2)
 
-    await safe_edit(msg, "کدوم کانفیگ رو حذف کنم؟", reply_markup=InlineKeyboardMarkup(kb))
+def insta_session_file(key):
+    safe = "".join(c for c in key if c.isalnum() or c in "._-")
+    return os.path.join(INSTAGRAM_SESSIONS_DIR, safe + ".json")
 
-
-async def test_del_execute(upd, ctx, platform, idx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd, "حذف شد")
-    else:
-        msg = upd.message
-    removed = dm.remove_test_config(platform, idx)
-    if removed:
-        await test_manage_platform(upd, ctx, platform)
-    else:
-        await msg.reply_text("❌ پیدا نشد.")
-
-
-async def test_clear_execute(upd, ctx, platform):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    n = dm.clear_test_configs(platform)
-    await answer_cb(upd, f"✅ {n} کانفیگ حذف شد", show_alert=True)
-    await test_manage_platform(upd, ctx, platform)
-
-
-# =========================================================
-#                     بقیه توابع
-# =========================================================
-
-async def show_apps(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    apps = dm.data.get("apps", [])
-    apps_text = dm.data.get("apps_text", "📱 برای اتصال، از برنامه‌های زیر استفاده کن:")
-    if not apps:
-        await update.message.reply_text("📭 برنامه‌ای برای اتصال موجود نیست.")
-        return
-    await update.message.reply_text(apps_text)
-    for app in apps:
-        try:
-            if app.get("file_id"):
-                await context.bot.send_document(update.effective_user.id, app["file_id"], caption=f"📱 {app.get('name', 'برنامه')}")
-        except Exception as e:
-            logger.error(f"App send err: {e}")
-
-
-async def show_products(upd, ctx):
-    clear_states(ctx)
-    shop = dm.data["shop_status"]
-    if not shop["is_open"]:
-        if isinstance(upd, CallbackQuery):
-            await answer_cb(upd)
-            await safe_edit(upd.message, shop["closed_message"])
-        else:
-            await upd.message.reply_text(shop["closed_message"])
-        return
-
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        user = upd.from_user
-        await answer_cb(upd)
-        is_callback = True
-    else:
-        msg = upd.message
-        user = upd.effective_user
-        is_callback = False
-
-    if dm.is_banned(str(user.id)):
-        await msg.reply_text("🚫 مسدود هستی.")
-        return
-
-    products = dm.data["products"]
-    if not products:
-        if is_callback:
-            kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="back_menu")]])
-            await safe_edit(msg, "📭 محصولی نیست.", reply_markup=kb)
-        else:
-            await msg.reply_text("📭 محصولی نیست.")
-        return
-
-    kb = []
-    for p in products:
-        c = "🟢" if p.get("stock", 0) > 0 else "🔴"
-        kb.append([InlineKeyboardButton(f"{c} {p['name']} ┃ {fmt(p['price'])} ت", callback_data=f"prod_{p['id']}")])
-    kb.append([InlineKeyboardButton("🔙 بازگشت به منو", callback_data="back_menu")])
-    markup = InlineKeyboardMarkup(kb)
-
-    text = "🛍️ **محصولات فروشگاه**\n━━━━━━━━━━━━━━━\n👇 یکی رو انتخاب کن:"
-    if is_callback:
-        await safe_edit(msg, text, reply_markup=markup)
-    else:
-        await msg.reply_text(text, reply_markup=markup)
-
-
-async def product_details(upd, ctx, pid):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-
-    p = dm.get_product(pid)
-    if not p:
-        await msg.reply_text("❌ محصول یافت نشد.")
-        return
-
-    stock = p.get("stock", 0)
-    configs_count = len(p.get("configs", []))
-    stock_status = "🟢 موجود" if stock > 0 else "🔴 ناموجود"
-
-    text = (
-        f"🎯 **{p['name']}**\n━━━━━━━━━━━━━━━\n"
-        f"💰 قیمت: **{fmt(p['price'])} تومان**\n"
-        f"📦 موجودی: {stock} عدد\n"
-        f"🔑 کانفیگ آماده: {configs_count}\n"
-        f"📊 وضعیت: {stock_status}\n"
-    )
-    if p.get('description'):
-        text += f"━━━━━━━━━━━━━━━\n📝 {p['description']}"
-
-    kb = []
-    if stock > 0:
-        kb.append([InlineKeyboardButton("🛒 افزودن به سبد خرید", callback_data=f"cartadd_{pid}")])
-    kb.append([InlineKeyboardButton("🔙 بازگشت به محصولات", callback_data="products_back")])
-    await safe_edit(msg, text, reply_markup=InlineKeyboardMarkup(kb))
-
-
-async def add_to_cart_cb(upd, ctx, pid):
-    if isinstance(upd, CallbackQuery):
-        user = upd.from_user
-        await answer_cb(upd)
-    else:
-        user = upd.effective_user
-    p = dm.get_product(pid)
-    if not p or p.get("stock", 0) <= 0:
-        await answer_cb(upd, "❌ ناموجود", show_alert=True)
-        return
-    if dm.add_to_cart(str(user.id), pid):
-        await answer_cb(upd, "✅ به سبد اضافه شد")
-        await show_cart(upd, ctx)
-    else:
-        await answer_cb(upd, "⚠️ قبلاً در سبد هست", show_alert=True)
-
-
-async def show_cart(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        user = upd.from_user
-        await answer_cb(upd)
-        is_callback = True
-    else:
-        msg = upd.message
-        user = upd.effective_user
-        is_callback = False
-
-    uid = str(user.id)
-    cart = dm.cart_items(uid)
-
-    if not cart:
-        text = "🛒 **سبد خرید شما خالی است**\n\n💡 از دکمه 🛍️ محصولات، آیتم اضافه کن."
-        kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("🛍️ مشاهده محصولات", callback_data="products_back")],
-            [InlineKeyboardButton("🔙 بازگشت", callback_data="back_menu")]
-        ])
-        if is_callback:
-            await safe_edit(msg, text, reply_markup=kb)
-        else:
-            await msg.reply_text(text, reply_markup=kb)
-        return
-
-    total = dm.cart_total(uid)
-    discount = ctx.user_data.get('applied_discount')
-
-    text = "🛒 **سبد خرید شما**\n━━━━━━━━━━━━━━━\n\n"
-    for i, it in enumerate(cart, 1):
-        text += f"{i}️⃣ {it['name']}\n     💵 {fmt(it['price'])} تومان\n"
-    text += f"\n━━━━━━━━━━━━━━━\n💰 **جمع کل:** {fmt(total)} تومان"
-
-    if discount:
-        new_total = int(total * (100 - discount['percent']) / 100)
-        off = total - new_total
-        text += f"\n🎟️ تخفیف: {discount['percent']}% ({fmt(off)} ت)\n💵 **قابل پرداخت:** {fmt(new_total)} تومان"
-
-    buttons = []
-    for i, it in enumerate(cart):
-        buttons.append([InlineKeyboardButton(f"❌ حذف {it['name']}", callback_data=f"cartdel_{i}")])
-    buttons.append([InlineKeyboardButton("🎟️ اعمال کد تخفیف", callback_data="apply_coupon")])
-    buttons.append([InlineKeyboardButton("✅ پرداخت با کیف پول", callback_data="checkout")])
-    buttons.append([
-        InlineKeyboardButton("➕ ادامه خرید", callback_data="products_back"),
-        InlineKeyboardButton("🗑️ خالی کردن", callback_data="clearcart")
-    ])
-    buttons.append([InlineKeyboardButton("🔙 بازگشت به منو", callback_data="back_menu")])
-    kb = InlineKeyboardMarkup(buttons)
-
-    if is_callback:
-        await safe_edit(msg, text, reply_markup=kb)
-    else:
-        await msg.reply_text(text, reply_markup=kb)
-
-
-async def remove_cart_item(upd, ctx, idx):
-    if isinstance(upd, CallbackQuery):
-        user = upd.from_user
-        await answer_cb(upd, "حذف شد")
-    else:
-        user = upd.effective_user
-    dm.remove_from_cart(str(user.id), idx)
-    await show_cart(upd, ctx)
-
-
-async def clear_cart(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        user = upd.from_user
-        await answer_cb(upd, "سبد خالی شد")
-    else:
-        user = upd.effective_user
-    dm.clear_cart(str(user.id))
-    await show_cart(upd, ctx)
-
-
-async def checkout(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        user = upd.from_user
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-        user = upd.effective_user
-
-    uid = str(user.id)
-    cart = dm.cart_items(uid)
-    if not cart:
-        await msg.reply_text("سبد خالیه.")
-        return
-
-    total = dm.cart_total(uid)
-    discount = ctx.user_data.get('applied_discount')
-    if discount:
-        total = int(total * (100 - discount['percent']) / 100)
-
-    bal = dm.get_user(uid).get("balance", 0)
-    if bal < total:
-        text = f"❌ **موجودی کافی نیست**\n━━━━━━━━━━━━━━━\n💰 موجودی: {fmt(bal)} ت\n💵 نیاز: {fmt(total)} ت\n📉 کمبود: {fmt(total - bal)} ت"
-        kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("💰 شارژ کیف پول", callback_data="request_topup")],
-            [InlineKeyboardButton("🔙 بازگشت به سبد", callback_data="show_cart")]
-        ])
-        await safe_edit(msg, text, reply_markup=kb)
-        return
-
-    text = f"✅ **تأیید نهایی خرید**\n━━━━━━━━━━━━━━━\n📦 تعداد: {len(cart)} آیتم\n"
-    if discount:
-        text += f"🎟️ تخفیف: {discount['percent']}%\n"
-    text += f"💰 مبلغ: {fmt(total)} تومان\n💳 موجودی: {fmt(bal)} تومان\n━━━━━━━━━━━━━━━\nمطمئنی؟"
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ بله، پرداخت کن", callback_data="pay_wallet")],
-        [InlineKeyboardButton("❌ انصراف", callback_data="show_cart")]
-    ])
-    await safe_edit(msg, text, reply_markup=kb)
-
-
-async def pay_wallet(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        user = upd.from_user
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-        user = upd.effective_user
-
-    uid = str(user.id)
-    cart = dm.cart_items(uid)
-    if not cart:
-        await msg.reply_text("سبد خالیه.")
-        return
-
-    total = dm.cart_total(uid)
-    discount = ctx.user_data.get('applied_discount')
-    if discount:
-        total = int(total * (100 - discount['percent']) / 100)
-
-    u = dm.get_user(uid)
-    if u.get("balance", 0) < total:
-        await msg.reply_text("❌ موجودی کافی نیست.")
-        return
-
-    u["balance"] -= total
-    order = {
-        "user_id": uid, "username": u.get("username", ""), "first_name": u.get("first_name", ""),
-        "items": [dict(it) for it in cart],
-        "total": total,
-        "discount": discount['percent'] if discount else 0,
-        "status": "waiting_admin", "payment_method": "wallet", "account_info": None
+def insta_login_blocking(login_id, password, store_key=None):
+    if not INSTAGRAPI_OK:
+        return None, "instagrapi نصب نیست"
+    key = store_key or login_id
+    session_file = insta_session_file(key)
+    cl = InstaClient()
+    cl.delay_range = [1, 3]
+    try:
+        cl.login(login_id, password)
+    except TwoFactorRequired:
+        return None, "2FA فعاله — بدون 2FA لوگین کن"
+    except ChallengeRequired:
+        return None, "Challenge/Checkpoint — با اپ موبایل تایید کن"
+    except BadPassword:
+        return None, "پسورد اشتباه"
+    except PleaseWaitFewMinutes:
+        return None, "چند دقیقه صبر کن"
+    except Exception as e:
+        return None, str(e)[:120]
+    try:
+        cl.dump_settings(session_file)
+    except:
+        pass
+    accs = load_insta_accounts()
+    accs[key] = {
+        "session_file": session_file,
+        "added_at": datetime.now(pytz.timezone('Asia/Tehran')).isoformat(),
     }
-    oid = dm.add_order(order)
-    dm.clear_cart(uid)
+    save_insta_accounts(accs)
+    return cl, None
 
-    if discount:
-        dm.use_coupon(discount['code'])
-    ctx.user_data.pop('applied_discount', None)
-
-    ud = user_display(uid, u.get("username", ""))
-    items_str = "\n".join(f"• {i['name']} - {fmt(i['price'])} ت" for i in order["items"])
-    text = f"✅ **پرداخت موفق!**\n━━━━━━━━━━━━━━━\n🆔 کد سفارش: `{oid}`\n💰 مبلغ: {fmt(total)} تومان\n📦 تعداد: {len(order['items'])}\n━━━━━━━━━━━━━━━\n⏳ منتظر تأیید ادمین باش"
-    await safe_edit(msg, text)
-
-    for aid in dm.data["owners"] + dm.data["admins"]:
-        try:
-            await ctx.bot.send_message(int(aid), f"🛒 **سفارش جدید**\n🆔 `{oid}`\n👤 {ud}\n📦 {items_str}\n💰 {fmt(total)} ت")
-        except Exception:
-            pass
-
-
-async def apply_coupon_prompt(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    clear_states(ctx)
-    ctx.user_data['awaiting_coupon_input'] = True
-    await msg.reply_text("🎟️ کد تخفیف رو بفرست:\n(برای انصراف /cancel)")
-
-
-async def handle_coupon_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_coupon_input'):
-        return
-    code = update.message.text.strip().upper()
-    coupons = dm.get_coupons()
-    if code not in coupons:
-        await update.message.reply_text("❌ کد تخفیف نامعتبر.")
-        context.user_data.pop('awaiting_coupon_input', None)
-        return
-    c = coupons[code]
-    if c["max_uses"] > 0 and c["used"] >= c["max_uses"]:
-        await update.message.reply_text("❌ ظرفیت کد تخفیف پر شده.")
-        context.user_data.pop('awaiting_coupon_input', None)
-        return
-    context.user_data['applied_discount'] = {"code": code, "percent": c["percent"]}
-    context.user_data.pop('awaiting_coupon_input', None)
-    await update.message.reply_text(f"✅ کد تخفیف {c['percent']}% اعمال شد.")
-    await show_cart(update, context)
-
-
-async def wallet_menu(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        user = upd.from_user
-        await answer_cb(upd)
-        is_callback = True
-    else:
-        msg = upd.message
-        user = upd.effective_user
-        is_callback = False
-
-    uid = str(user.id)
-    bal = dm.get_user(uid).get("balance", 0)
-    text = f"💰 **کیف پول شما**\n━━━━━━━━━━━━━━━\n💳 موجودی: **{fmt(bal)} تومان**\n━━━━━━━━━━━━━━━"
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("➕ درخواست شارژ", callback_data="request_topup")],
-        [InlineKeyboardButton("🔙 بازگشت", callback_data="back_menu")]
-    ])
-    if is_callback:
-        await safe_edit(msg, text, reply_markup=kb)
-    else:
-        await msg.reply_text(text, reply_markup=kb)
-
-
-async def request_topup_start(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    clear_states(ctx)
-    ctx.user_data['awaiting_topup_amount'] = True
-    card = get_active_card()
-    await msg.reply_text(
-        f"💰 **مبلغ شارژ رو به تومان بنویس:**\n(مثال: 50000)\n\n"
-        f"💳 کارت: `{card['number']}`\n👤 {card.get('holder', '')}\n\nبرای انصراف /cancel"
-    )
-
-
-async def handle_topup_amount(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_topup_amount'):
-        return False
-    text = update.message.text.strip()
-    if text == "/cancel":
-        clear_states(context)
-        await main_menu(update, context)
-        return True
-    if not text.isdigit():
-        await update.message.reply_text("❌ عدد معتبر بفرست.")
-        return True
-    amount = int(text)
-    if amount <= 0:
-        await update.message.reply_text("❌ مبلغ باید مثبت باشه.")
-        return True
-    context.user_data['topup_amount'] = amount
-    context.user_data['awaiting_topup_amount'] = False
-    context.user_data['awaiting_topup_receipt'] = True
-    card = get_active_card()
-    await update.message.reply_text(
-        f"📸 تصویر رسید واریز {fmt(amount)} تومان رو بفرست.\n"
-        f"💳 کارت: `{card['number']}`\n(برای انصراف /cancel)"
-    )
-    return True
-
-
-async def handle_topup_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_topup_receipt'):
-        return False
-
-    file_id = None
-    send_type = None
-    if update.message.photo:
-        file_id = update.message.photo[-1].file_id
-        send_type = "photo"
-    elif update.message.document:
-        doc = update.message.document
-        if not (doc.mime_type or "").startswith("image/"):
-            await update.message.reply_text("❌ لطفاً عکس رسید (Photo یا Image) بفرست.")
-            return True
-        file_id = doc.file_id
-        send_type = "document"
-    else:
-        await update.message.reply_text("❌ عکس یا فایل تصویری رسید بفرست.")
-        return True
-
-    amount = context.user_data.get('topup_amount', 0)
-    user = update.effective_user
-    uid = str(user.id)
-    u = dm.get_user(uid)
-    req = {
-        "user_id": uid, "username": u.get("username", ""),
-        "first_name": u.get("first_name", ""), "amount": amount,
-        "receipt_photo": file_id
-    }
-    rid = dm.add_topup(req)
-    ud = user_display(uid, u.get("username", ""))
-    clear_states(context)
-    await update.message.reply_text(f"✅ **درخواست شارژ ثبت شد**\n🆔 `{rid}`\nمنتظر تأیید ادمین باش.")
-
-    for aid in dm.data["owners"] + dm.data["admins"]:
-        try:
-            cap = f"💰 **شارژ جدید**\n🆔 `{rid}`\n👤 {ud}\n💰 {fmt(amount)} ت"
-            if send_type == "photo":
-                await context.bot.send_photo(int(aid), file_id, caption=cap)
-            else:
-                await context.bot.send_document(int(aid), file_id, caption=cap)
-        except Exception:
-            pass
-    return True
-
-
-async def show_account(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    uid = str(user.id)
-    u = dm.get_user(uid)
-    ud = user_display(uid, user.username)
-    test_status = "✅ استفاده شده" if u.get("test_used") else "❌ استفاده نشده"
-    await update.message.reply_text(
-        f"👤 **حساب کاربری شما**\n━━━━━━━━━━━━━━━\n"
-        f"🆔 {ud}\n📛 {u.get('first_name', '-')}\n"
-        f"💰 موجودی: {fmt(u.get('balance', 0))} ت\n"
-        f"📦 سفارشات: {len(u.get('orders', []))}\n"
-        f"🧪 تست: {test_status}\n"
-        f"🎁 دعوت‌شده‌ها: {u.get('invited_count', 0)}",
-        reply_markup=main_kb(uid)
-    )
-
-
-async def show_referral(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    uid = str(user.id)
-    u = dm.get_user(uid)
-    ref_code = u.get("ref_code", "---")
-    settings = dm.get_ref_settings()
-    if not settings.get("enabled", True):
-        await update.message.reply_text("❌ سیستم دعوت موقتاً غیرفعاله.")
-        return
+def insta_load_client(key):
+    accs = load_insta_accounts()
+    info = accs.get(key)
+    if not info:
+        return None, "اکانت ثبت نشده"
+    sf = info.get("session_file")
+    if not sf or not os.path.exists(sf):
+        return None, "سشن پیدا نشد"
+    cl = InstaClient()
+    cl.delay_range = [1, 3]
     try:
-        bot_info = await context.bot.get_me()
-        bot_username = bot_info.username
-    except Exception:
-        bot_username = "YourBot"
-    link = f"https://t.me/{bot_username}?start={ref_code}"
-    bonus = settings.get("bonus", 5000)
-    invited = u.get("invited_count", 0)
-    total_earned = invited * bonus
-    text = (
-        f"🎁 **دعوت دوستان**\n━━━━━━━━━━━━━━━\n"
-        f"با دعوت هر دوست، {fmt(bonus)} تومان هدیه بگیر!\n\n"
-        f"🔗 **لینک دعوت تو:**\n{link}\n\n"
-        f"📊 **آمار تو:**\n👥 دعوت‌شده‌ها: {invited}\n💰 مجموع درآمد: {fmt(total_earned)} ت"
-    )
-    await update.message.reply_text(text, reply_markup=main_kb(uid))
-
-
-async def show_my_orders(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    uid = str(user.id)
-    orders = dm.get_user_orders(uid)
-    if not orders:
-        await update.message.reply_text("📭 هنوز سفارشی نداری.")
-        return
-    orders = sorted(orders, key=lambda x: x.get("date", ""), reverse=True)[:10]
-    text = "📜 **آخرین سفارش‌های شما**\n━━━━━━━━━━━━━━━\n\n"
-    for o in orders:
-        status_emoji = {"waiting_admin": "⏳ در انتظار", "completed": "✅ تکمیل شده", "rejected": "❌ رد شده"}.get(o.get("status"), "❓")
-        text += f"{status_emoji}\n🆔 {o['order_id']}\n💰 {fmt(o['total'])} ت | 📅 {o.get('date', '')[:10]}\n\n"
-    await send_long_message(update, text)
-
-
-async def track_order_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    clear_states(context)
-    context.user_data['awaiting_order_track'] = True
-    await update.message.reply_text("🔍 **پیگیری سفارش**\nکد سفارش رو بنویس:")
-
-
-async def handle_track_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_order_track'):
-        return
-    oid = update.message.text.strip()
-    o = dm.get_order(oid)
-    if not o:
-        await update.message.reply_text("❌ سفارش با این کد پیدا نشد.")
-        context.user_data.pop('awaiting_order_track', None)
-        return
-    status_text = {"waiting_admin": "⏳ در انتظار تأیید ادمین", "completed": "✅ تکمیل شده", "rejected": "❌ رد شده"}.get(o.get("status"), "❓ نامشخص")
-    items_str = "\n".join(f"• {i['name']}" for i in o.get("items", []))
-    text = f"🔍 **سفارش {oid}**\n━━━━━━━━━━━━━━━\n📌 وضعیت: {status_text}\n💰 مبلغ: {fmt(o['total'])} ت\n📅 تاریخ: {o.get('date', '')}\n━━━━━━━━━━━━━━━\n📦 محصولات:\n{items_str}"
-    await update.message.reply_text(text, reply_markup=main_kb(update.effective_user.id))
-    context.user_data.pop('awaiting_order_track', None)
-
-
-async def show_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    txt = dm.data.get("user_help_text", "راهنما موجود نیست.")
-    await update.message.reply_text(txt, reply_markup=main_kb(update.effective_user.id))
-
-
-async def show_support(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    s = dm.data.get("support_username", "@Zifo_support")
-    await update.message.reply_text(f"📞 **پشتیبانی**\n{s}", reply_markup=main_kb(update.effective_user.id))
-
-
-# =========================================================
-#                     پنل ادمین (با دکمه‌ی عضویت اجباری)
-# =========================================================
-
-async def admin_panel(upd, ctx):
-    clear_states(ctx)
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        user = upd.from_user
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-        user = upd.effective_user
-    if not dm.is_admin(user.id):
-        await msg.reply_text("❌ دسترسی نداری.")
-        return
-
-    owner = dm.is_owner(user.id)
-    if owner:
-        kb = [
-            ["➕ افزودن محصول", "📦 مدیریت محصولات"],
-            ["📈 افزایش موجودی", "📉 کسر موجودی"],
-            ["💰 افزایش همگانی", "💸 کسر همگانی"],
-            ["📋 سفارش‌ها", "📊 آمار ربات"],
-            ["📈 آمار فروش", "👥 آمار کاربران"],
-            ["🔍 جستجوی کاربر", "💰 درخواست شارژ"],
-            ["💰 کیف پول کاربر", "👤 بررسی کاربر"],
-            ["🚫 مسدود/آزاد", "🎟️ کد تخفیف"],
-            ["🎁 تنظیمات رفرال", "💳 مدیریت کارت‌ها"],
-            ["📱 مدیریت برنامه‌ها", "📝 پیام خوش‌آمد"],
-            ["🧪 مدیریت تست‌ها", "🔒 عضویت اجباری"],
-            ["🛠 پشتیبانی", "📝 راهنمای کاربر"],
-            ["👑 مدیریت مالکین", "🛡 مدیریت ادمین‌ها"],
-            ["📜 لاگ تغییرات", "✉️ پیام به کاربر"],
-            ["🛒 باز/بستن فروشگاه"],
-            ["📢 پیام همگانی", "🗑️ حذف آخرین پیام"],
-            ["🔙 بازگشت"]
-        ]
-    else:
-        kb = [
-            ["➕ افزودن محصول", "📦 مدیریت محصولات"],
-            ["📈 افزایش موجودی", "📉 کسر موجودی"],
-            ["📋 سفارش‌ها", "📊 آمار ربات"],
-            ["📈 آمار فروش", "👥 آمار کاربران"],
-            ["🔍 جستجوی کاربر", "💰 درخواست شارژ"],
-            ["💰 کیف پول کاربر", "👤 بررسی کاربر"],
-            ["🚫 مسدود/آزاد"],
-            ["🔙 بازگشت"]
-        ]
-    await msg.reply_text("⚙️ **پنل مدیریت**", reply_markup=ReplyKeyboardMarkup(kb, resize_keyboard=True))
-
-
-async def toggle_shop(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not dm.is_admin(update.effective_user.id):
-        return
-    cur = dm.data["shop_status"]
-    new = not cur["is_open"]
-    dm.data["shop_status"]["is_open"] = new
-    dm.save_data()
-    await update.message.reply_text("✅ فروشگاه باز شد." if new else "🔒 فروشگاه بسته شد.")
-
-
-async def admin_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    users = len(dm.data["users"])
-    orders = dm.data["orders"]
-    completed = [o for o in orders if o.get("status") == "completed"]
-    revenue = sum(o["total"] for o in completed)
-    pending = [o for o in orders if o.get("status") == "waiting_admin"]
-    products = dm.data["products"]
-    total_stock = sum(p.get("stock", 0) for p in products)
-
-    tc = dm.get_test_configs()
-    total_test_configs = len(tc.get('android', [])) + len(tc.get('ios', [])) + len(tc.get('windows', []))
-    tested_users = sum(1 for u in dm.data["users"].values() if u.get("test_used"))
-
-    await update.message.reply_text(
-        f"📊 **آمار ربات**\n━━━━━━━━━━━━━━━\n"
-        f"👥 کاربران: {users}\n📦 محصولات: {len(products)}\n"
-        f"📊 موجودی کل: {total_stock}\n🛒 کل سفارش: {len(orders)}\n"
-        f"⏳ در انتظار: {len(pending)}\n✅ تکمیل: {len(completed)}\n"
-        f"💰 درآمد: {fmt(revenue)} ت\n━━━━━━━━━━━━━━━\n"
-        f"🧪 کانفیگ‌های تست: {total_test_configs}\n"
-        f"👤 کاربران تست‌کننده: {tested_users}"
-    )
-
-
-async def show_daily_sales(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not dm.is_owner(update.effective_user.id):
-        return
-    stats = dm.get_daily_stats(7)
-    text = "📈 **آمار فروش ۷ روز اخیر**\n━━━━━━━━━━━━━━━\n\n"
-    total_orders = 0
-    total_revenue = 0
-    for s in stats:
-        text += f"📅 {s['date']}\n   🛒 {s['orders']} | 💰 {fmt(s['revenue'])} ت\n\n"
-        total_orders += s['orders']
-        total_revenue += s['revenue']
-    text += f"━━━━━━━━━━━━━━━\n📊 مجموع: {total_orders} سفارش\n💰 درآمد: {fmt(total_revenue)} ت"
-    await update.message.reply_text(text)
-
-
-async def welcome_msg_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not dm.is_owner(update.effective_user.id):
-        return
-    clear_states(context)
-    context.user_data['awaiting_welcome_msg'] = True
-    current = dm.data.get("welcome_msg", "")
-    await update.message.reply_text(f"📝 **تغییر پیام خوش‌آمد**\n\nپیام فعلی:\n{current}\n\nپیام جدید رو بنویس:")
-
-
-async def handle_welcome_msg(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_welcome_msg'):
-        return
-    dm.data["welcome_msg"] = update.message.text
-    dm.save_data()
-    clear_states(context)
-    await update.message.reply_text("✅ پیام خوش‌آمد تغییر کرد.")
-
-
-async def help_text_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not dm.is_owner(update.effective_user.id):
-        return
-    clear_states(context)
-    context.user_data['awaiting_help_text'] = True
-    current = dm.data.get("user_help_text", "")
-    await update.message.reply_text(f"📝 **تغییر راهنمای کاربر**\n\nمتن فعلی:\n{current}\n\nمتن جدید رو بنویس:")
-
-
-async def handle_help_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_help_text'):
-        return
-    dm.data["user_help_text"] = update.message.text
-    dm.save_data()
-    clear_states(context)
-    await update.message.reply_text("✅ راهنمای کاربر تغییر کرد.")
-
-
-async def show_users_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not dm.is_admin(update.effective_user.id):
-        return
-    users = dm.data["users"]
-    if not users:
-        await update.message.reply_text("📭 هیچ کاربری نیست.")
-        return
-    text = f"👥 **آمار کاربران ({len(users)} نفر)**\n━━━━━━━━━━━━━━━\n\n"
-    for i, (uid, u) in enumerate(list(users.items())[-30:], 1):
-        name = u.get("first_name", "-") or "-"
-        username = u.get("username", "")
-        uname_str = f"@{username}" if username else "بدون یوزرنیم"
-        balance = u.get("balance", 0)
-        orders_count = len(u.get("orders", []))
-        test_badge = "🧪" if u.get("test_used") else ""
-        text += f"{i}. 🆔 `{uid}`\n   📛 {name} | {uname_str}\n   💰 {fmt(balance)} ت | 📦 {orders_count} {test_badge}\n\n"
-    if len(users) > 30:
-        text += f"... و {len(users) - 30} کاربر دیگه"
-    await send_long_message(update, text)
-
-
-async def search_user_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not dm.is_admin(update.effective_user.id):
-        return
-    clear_states(context)
-    context.user_data['awaiting_search_user'] = True
-    await update.message.reply_text("🔍 **جستجوی کاربر**\nاسم، یوزرنیم یا آیدی عددی رو بنویس:\n(برای انصراف /cancel)")
-
-
-async def handle_search_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_search_user'):
-        return
-    query = update.message.text.strip().lower().replace("@", "")
-    users = dm.data["users"]
-    found = []
-    for uid, u in users.items():
-        if (query in uid.lower() or query in (u.get("username", "") or "").lower() or query in (u.get("first_name", "") or "").lower()):
-            found.append((uid, u))
-    clear_states(context)
-    if not found:
-        await update.message.reply_text("❌ کاربری پیدا نشد.")
-        return
-    text = f"🔍 **نتیجه جستجو ({len(found)} کاربر)**\n━━━━━━━━━━━━━━━\n\n"
-    for i, (uid, u) in enumerate(found[:10], 1):
-        name = u.get("first_name", "-") or "-"
-        username = u.get("username", "")
-        uname_str = f"@{username}" if username else "ندارد"
-        balance = u.get("balance", 0)
-        orders_count = len(u.get("orders", []))
-        banned = "🚫" if dm.is_banned(uid) else "✅"
-        owner_badge = " 👑" if dm.is_owner(uid) else ""
-        admin_badge = " 🛡" if (dm.is_admin(uid) and not dm.is_owner(uid)) else ""
-        test_badge = "🧪" if u.get("test_used") else ""
-        text += f"{i}. 🆔 `{uid}`{owner_badge}{admin_badge}\n   📛 {name} | {uname_str}\n   💰 {fmt(balance)} ت | 📦 {orders_count} {test_badge}\n   {banned}\n\n"
-    await send_long_message(update, text)
-
-
-# =========================================================
-#                     کارت‌ها
-# =========================================================
-
-def get_cards():
-    data = dm.data
-    if "cards" not in data or not isinstance(data.get("cards"), list):
-        data["cards"] = []
-        dm.save_data()
-    return data["cards"]
-
-
-def get_active_card():
-    cards = get_cards()
-    for c in cards:
-        if c.get("active"):
-            return c
-    if cards:
-        return cards[0]
-    return {"number": "6037997599999999", "holder": "پیش‌فرض"}
-
-
-async def cards_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not dm.is_owner(update.effective_user.id):
-        return
-    cards = get_cards()
-    text = "💳 **مدیریت کارت‌های بانکی**\n\n"
-    if not cards:
-        text += "❌ هیچ کارتی ثبت نشده."
-    else:
-        for i, c in enumerate(cards, 1):
-            status = "✅ فعال" if c.get("active") else "⚪ غیرفعال"
-            text += f"{i}. {c['number']}\n   👤 {c.get('holder', '-')}\n   {status}\n\n"
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("➕ افزودن کارت", callback_data="card_add")],
-        [InlineKeyboardButton("🗑️ حذف کارت", callback_data="card_del_menu")],
-        [InlineKeyboardButton("🔄 تغییر کارت فعال", callback_data="card_activate_menu")],
-        [InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")]
-    ])
-    await update.message.reply_text(text, reply_markup=kb)
-
-
-async def add_card_prompt(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    clear_states(ctx)
-    ctx.user_data['awaiting_card_number'] = True
-    await msg.reply_text("💳 **افزودن کارت جدید**\n\nشماره کارت رو بنویس (۱۶ رقم):\nمثال: `6037997512345678`")
-
-
-async def handle_add_card_number(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_card_number'):
-        return
-    number = update.message.text.strip().replace("-", "").replace(" ", "")
-    if not number.isdigit() or len(number) != 16:
-        await update.message.reply_text("❌ شماره کارت باید ۱۶ رقم باشه.")
-        return
-    context.user_data['new_card_number'] = number
-    context.user_data['awaiting_card_number'] = False
-    context.user_data['awaiting_card_holder'] = True
-    await update.message.reply_text("👤 نام صاحب کارت رو بنویس:")
-
-
-async def handle_add_card_holder(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_card_holder'):
-        return
-    holder = update.message.text.strip()
-    number = context.user_data.get('new_card_number')
-    cards = get_cards()
-    is_first = len(cards) == 0
-    cards.append({"number": number, "holder": holder, "active": is_first})
-    dm.data["cards"] = cards
-    dm.save_data()
-    clear_states(context)
-    await update.message.reply_text(f"✅ کارت اضافه شد\n\n💳 {number}\n👤 {holder}\n{'✅ این کارت فعال شد' if is_first else ''}")
-
-
-async def del_card_menu(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    cards = get_cards()
-    if not cards:
-        await msg.reply_text("❌ هیچ کارتی نیست.")
-        return
-    kb = []
-    for i, c in enumerate(cards):
-        kb.append([InlineKeyboardButton(f"🗑️ حذف {c['number'][-4:]} ({c.get('holder', '-')})", callback_data=f"card_del_{i}")])
-    kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data="card_menu")])
-    await msg.reply_text("کدوم کارت رو حذف کنم؟", reply_markup=InlineKeyboardMarkup(kb))
-
-
-async def del_card_execute(upd, ctx, idx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    cards = get_cards()
-    if 0 <= idx < len(cards):
-        removed = cards.pop(idx)
-        if removed.get("active") and cards:
-            cards[0]["active"] = True
-        dm.data["cards"] = cards
-        dm.save_data()
-        await msg.reply_text(f"✅ کارت {removed['number'][-4:]} حذف شد.")
-    else:
-        await msg.reply_text("❌ کارت پیدا نشد.")
-    await cards_menu(msg, ctx)
-
-
-async def activate_card_menu(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    cards = get_cards()
-    if not cards:
-        await msg.reply_text("❌ هیچ کارتی نیست.")
-        return
-    kb = []
-    for i, c in enumerate(cards):
-        status = "✅" if c.get("active") else "⚪"
-        kb.append([InlineKeyboardButton(f"{status} {c['number'][-4:]} ({c.get('holder', '-')})", callback_data=f"card_act_{i}")])
-    kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data="card_menu")])
-    await msg.reply_text("کدوم کارت رو فعال کنم؟", reply_markup=InlineKeyboardMarkup(kb))
-
-
-async def activate_card_execute(upd, ctx, idx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    cards = get_cards()
-    if 0 <= idx < len(cards):
-        for i, c in enumerate(cards):
-            c["active"] = (i == idx)
-        dm.data["cards"] = cards
-        dm.save_data()
-        await msg.reply_text(f"✅ کارت {cards[idx]['number'][-4:]} فعال شد.")
-    else:
-        await msg.reply_text("❌ کارت پیدا نشد.")
-    await cards_menu(msg, ctx)
-
-
-# =========================================================
-#                     برنامه‌ها
-# =========================================================
-
-async def apps_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not dm.is_owner(update.effective_user.id):
-        return
-    apps = dm.data.get("apps", [])
-    apps_text = dm.data.get("apps_text", "")
-    text = f"📱 **مدیریت برنامه‌های اتصال**\n\n📝 متن: {apps_text}\n\n"
-    if not apps:
-        text += "❌ هیچ برنامه‌ای نیست."
-    else:
-        for i, a in enumerate(apps, 1):
-            text += f"{i}. {a.get('name', 'بدون نام')}\n"
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("➕ افزودن", callback_data="app_add")],
-        [InlineKeyboardButton("🗑️ حذف", callback_data="app_del_menu")],
-        [InlineKeyboardButton("📝 تغییر متن", callback_data="app_text")],
-        [InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")]
-    ])
-    await update.message.reply_text(text, reply_markup=kb)
-
-
-async def add_app_prompt(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    clear_states(ctx)
-    ctx.user_data['awaiting_app_name'] = True
-    await msg.reply_text("📱 اسم برنامه رو بنویس:")
-
-
-async def handle_add_app_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_app_name'):
-        return
-    context.user_data['new_app_name'] = update.message.text.strip()
-    context.user_data['awaiting_app_name'] = False
-    context.user_data['awaiting_app_file'] = True
-    await update.message.reply_text("📤 فایل APK رو بفرست (Document):")
-
-
-async def handle_add_app_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_app_file'):
-        return
-    name = context.user_data.get('new_app_name', 'برنامه')
-    file_id = None
-    if update.message.document:
-        file_id = update.message.document.file_id
-    elif update.message.video:
-        file_id = update.message.video.file_id
-    else:
-        await update.message.reply_text("❌ فایل APK رو به صورت Document بفرست.")
-        return
-    apps = dm.data.get("apps", [])
-    apps.append({"name": name, "file_id": file_id})
-    dm.data["apps"] = apps
-    dm.save_data()
-    clear_states(context)
-    await update.message.reply_text(f"✅ برنامه `{name}` اضافه شد.")
-
-
-async def del_app_menu(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    apps = dm.data.get("apps", [])
-    if not apps:
-        await msg.reply_text("❌ برنامه‌ای نیست.")
-        return
-    kb = []
-    for i, a in enumerate(apps):
-        kb.append([InlineKeyboardButton(f"🗑️ {a.get('name', 'بدون نام')}", callback_data=f"app_del_{i}")])
-    kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data="app_menu")])
-    await msg.reply_text("کدوم رو حذف کنم؟", reply_markup=InlineKeyboardMarkup(kb))
-
-
-async def del_app_execute(upd, ctx, idx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    apps = dm.data.get("apps", [])
-    if 0 <= idx < len(apps):
-        removed = apps.pop(idx)
-        dm.data["apps"] = apps
-        dm.save_data()
-        await msg.reply_text(f"✅ {removed.get('name', '')} حذف شد.")
-    await apps_menu(msg, ctx)
-
-
-async def app_text_prompt(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    clear_states(ctx)
-    ctx.user_data['awaiting_apps_text'] = True
-    current = dm.data.get("apps_text", "")
-    await msg.reply_text(f"📝 متن فعلی:\n{current}\n\nمتن جدید:")
-
-
-async def handle_apps_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_apps_text'):
-        return
-    dm.data["apps_text"] = update.message.text.strip()
-    dm.save_data()
-    clear_states(context)
-    await update.message.reply_text("✅ متن تغییر کرد.")
-
-
-# =========================================================
-#                     محصولات (ادمین)
-# =========================================================
-
-async def add_product_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    clear_states(context)
-    context.user_data['awaiting_product_name'] = True
-    await update.message.reply_text("➕ **افزودن محصول**\nنام محصول:\n(برای انصراف /cancel)")
-
-
-async def handle_add_product(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if context.user_data.get('awaiting_product_name'):
-        context.user_data['new_product_name'] = update.message.text
-        context.user_data['awaiting_product_name'] = False
-        context.user_data['awaiting_product_price'] = True
-        await update.message.reply_text("💰 قیمت به تومان:")
-    elif context.user_data.get('awaiting_product_price'):
-        try:
-            price = int(update.message.text)
-        except ValueError:
-            await update.message.reply_text("❌ عدد بفرست.")
-            return
-        context.user_data['new_product_price'] = price
-        context.user_data['awaiting_product_price'] = False
-        context.user_data['awaiting_product_stock'] = True
-        await update.message.reply_text("📦 موجودی اولیه:")
-    elif context.user_data.get('awaiting_product_stock'):
-        try:
-            stock = int(update.message.text)
-        except ValueError:
-            await update.message.reply_text("❌ عدد بفرست.")
-            return
-        context.user_data['new_product_stock'] = stock
-        context.user_data['awaiting_product_stock'] = False
-        context.user_data['awaiting_product_configs'] = True
-        await update.message.reply_text("🔑 کانفیگ‌ها (هر خط یکی) یا `ندارم`:")
-    elif context.user_data.get('awaiting_product_configs'):
-        configs_text = update.message.text.strip()
-        configs = [] if configs_text == "ندارم" else [c.strip() for c in configs_text.split("\n") if c.strip()]
-        name = context.user_data.get('new_product_name')
-        price = context.user_data.get('new_product_price')
-        stock = context.user_data.get('new_product_stock')
-        pid = dm.add_product({"name": name, "price": price, "stock": stock, "configs": configs})
-        clear_states(context)
-        await update.message.reply_text(f"✅ محصول اضافه شد\n📛 {name}\n🆔 {pid}\n💰 {fmt(price)} ت\n📦 {stock}\n🔑 {len(configs)}")
-
-
-async def manage_products(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-        is_callback = True
-    else:
-        msg = upd.message
-        is_callback = False
-
-    products = dm.data["products"]
-    if not products:
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")]])
-        if is_callback:
-            await safe_edit(msg, "📭 محصولی نیست.", reply_markup=kb)
-        else:
-            await msg.reply_text("📭 محصولی نیست.", reply_markup=kb)
-        return
-
-    kb = []
-    for p in products:
-        cc = len(p.get("configs", []))
-        kb.append([
-            InlineKeyboardButton(f"✏️ {p['name']} ({p['stock']} | {cc}cfg)", callback_data=f"editp_{p['id']}"),
-            InlineKeyboardButton("❌", callback_data=f"delp_{p['id']}")
-        ])
-    kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")])
-    markup = InlineKeyboardMarkup(kb)
-    if is_callback:
-        await safe_edit(msg, "📦 **مدیریت محصولات**", reply_markup=markup)
-    else:
-        await msg.reply_text("📦 **مدیریت محصولات**", reply_markup=markup)
-
-
-async def delete_product_confirm(query: CallbackQuery, ctx, pid):
-    p = dm.get_product(pid)
-    if not p:
-        await query.answer("یافت نشد")
-        return
-    kb = [[InlineKeyboardButton("✅ بله", callback_data=f"confirmdel_{pid}")], [InlineKeyboardButton("❌ انصراف", callback_data="manage_products")]]
-    await query.edit_message_text(f"⚠️ حذف {p['name']}؟", reply_markup=InlineKeyboardMarkup(kb))
-
-
-async def confirm_delete_product(query: CallbackQuery, ctx, pid):
-    dm.delete_product(pid)
-    await query.answer("حذف شد")
-    await manage_products(query, ctx)
-
-
-async def edit_product_prompt(query: CallbackQuery, ctx, pid):
-    p = dm.get_product(pid)
-    if not p:
-        await query.answer("یافت نشد")
-        return
-    cc = len(p.get("configs", []))
-    kb = [
-        [InlineKeyboardButton("✏️ ویرایش", callback_data=f"editinfo_{pid}")],
-        [InlineKeyboardButton(f"🔑 افزودن کانفیگ ({cc})", callback_data=f"addcfg_{pid}")],
-        [InlineKeyboardButton("🔙 بازگشت", callback_data="manage_products")]
-    ]
-    await query.edit_message_text(f"✏️ {p['name']}\n💰 {fmt(p['price'])} ت\n📦 {p['stock']}\n🔑 {cc}", reply_markup=InlineKeyboardMarkup(kb))
-
-
-async def edit_product_info_prompt(query: CallbackQuery, ctx, pid):
-    p = dm.get_product(pid)
-    if not p:
-        return
-    clear_states(ctx)
-    ctx.user_data['editing_product_id'] = pid
-    ctx.user_data['awaiting_edit_product'] = True
-    await query.edit_message_text(f"✏️ ویرایش {p['name']}\n\n۴ خط بفرست:\nنام\nقیمت\nموجودی\nتوضیحات")
-
-
-async def handle_edit_product(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_edit_product'):
-        return
-    pid = context.user_data.get('editing_product_id')
-    lines = update.message.text.strip().split('\n')
-    if len(lines) < 4:
-        await update.message.reply_text("❌ حداقل ۴ خط.")
-        return
-    name = lines[0].strip()
-    try:
-        price = int(lines[1].strip())
-        stock = int(lines[2].strip())
-    except ValueError:
-        await update.message.reply_text("❌ عدد.")
-        return
-    desc = "\n".join(lines[3:]).strip()
-    dm.update_product(pid, {"name": name, "price": price, "stock": stock, "description": desc})
-    clear_states(context)
-    await update.message.reply_text("✅ ویرایش شد.")
-
-
-async def add_config_prompt(query: CallbackQuery, ctx, pid):
-    p = dm.get_product(pid)
-    if not p:
-        return
-    clear_states(ctx)
-    ctx.user_data['adding_config_pid'] = pid
-    ctx.user_data['awaiting_config_add'] = True
-    await query.edit_message_text(f"🔑 افزودن کانفیگ به {p['name']}:\n(هر خط یکی)")
-
-
-async def handle_add_config(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_config_add'):
-        return
-    pid = context.user_data.get('adding_config_pid')
-    p = dm.get_product(pid)
-    if not p:
-        clear_states(context)
-        return
-    new_configs = [c.strip() for c in update.message.text.strip().split("\n") if c.strip()]
-    p.setdefault("configs", [])
-    p["configs"].extend(new_configs)
-    dm.save_data()
-    clear_states(context)
-    await update.message.reply_text(f"✅ {len(new_configs)} کانفیگ اضافه شد. مجموع: {len(p['configs'])}")
-
-
-async def increase_stock_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    clear_states(context)
-    context.user_data['awaiting_stock_increase'] = True
-    await update.message.reply_text("📈 `product_id amount`\nمثال: `1 50`")
-
-
-async def decrease_stock_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    clear_states(context)
-    context.user_data['awaiting_stock_decrease'] = True
-    await update.message.reply_text("📉 `product_id amount`\nمثال: `1 10`")
-
-
-async def handle_stock_change(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if context.user_data.get('awaiting_stock_increase') or context.user_data.get('awaiting_stock_decrease'):
-        parts = update.message.text.split()
-        if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
-            await update.message.reply_text("❌ مثال: `1 50`")
-            return
-        pid, amount = int(parts[0]), int(parts[1])
-        p = dm.get_product(pid)
-        if not p:
-            await update.message.reply_text("❌ یافت نشد.")
-            clear_states(context)
-            return
-        if context.user_data.get('awaiting_stock_increase'):
-            dm.adjust_stock(pid, amount)
-        else:
-            dm.adjust_stock(pid, -amount)
-        clear_states(context)
-        await update.message.reply_text(f"✅ موجودی {p['name']}: {dm.get_product(pid)['stock']}")
-
-
-async def increase_all_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not dm.is_owner(update.effective_user.id):
-        return
-    clear_states(context)
-    context.user_data['awaiting_increase_all'] = True
-    await update.message.reply_text("💰 مبلغ افزایش همگانی:")
-
-
-async def decrease_all_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not dm.is_owner(update.effective_user.id):
-        return
-    clear_states(context)
-    context.user_data['awaiting_decrease_all'] = True
-    await update.message.reply_text("💸 مبلغ کسر همگانی:")
-
-
-async def handle_all_balance(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    try:
-        amount = int(update.message.text.strip())
-        if amount <= 0:
-            raise ValueError
-    except ValueError:
-        await update.message.reply_text("❌ عدد مثبت.")
-        return
-    if context.user_data.get('awaiting_increase_all'):
-        n = dm.increase_all(amount)
-        clear_states(context)
-        await update.message.reply_text(f"✅ {n} کاربر هر کدام {fmt(amount)} ت")
-    elif context.user_data.get('awaiting_decrease_all'):
-        n = dm.decrease_all(amount)
-        clear_states(context)
-        await update.message.reply_text(f"✅ از {n} کاربر {fmt(amount)} ت کسر شد")
-
-
-# =========================================================
-#                     کد تخفیف / رفرال
-# =========================================================
-
-async def coupon_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not dm.is_owner(update.effective_user.id):
-        return
-    coupons = dm.get_coupons()
-    text = "🎟️ **کدهای تخفیف**\n\n"
-    if coupons:
-        for code, c in coupons.items():
-            text += f"`{code}` → {c['percent']}% | {c['used']}/{c['max_uses'] or '∞'}\n"
-    else:
-        text += "هیچ کدی نیست."
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("➕ افزودن", callback_data="add_coupon")],
-        [InlineKeyboardButton("🗑️ حذف", callback_data="del_coupon")],
-        [InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")]
-    ])
-    await update.message.reply_text(text, parse_mode="Markdown", reply_markup=kb)
-
-
-async def add_coupon_prompt(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    clear_states(ctx)
-    ctx.user_data['awaiting_coupon_percent'] = True
-    await msg.reply_text("🎟️ درصد (1-99):")
-
-
-async def handle_add_coupon(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if context.user_data.get('awaiting_coupon_percent'):
-        try:
-            percent = int(update.message.text)
-            if not 1 <= percent <= 99:
-                raise ValueError
-        except ValueError:
-            await update.message.reply_text("❌ 1-99.")
-            return
-        context.user_data['coupon_percent'] = percent
-        context.user_data['awaiting_coupon_percent'] = False
-        context.user_data['awaiting_coupon_max'] = True
-        await update.message.reply_text("🔢 حداکثر استفاده (0=نامحدود):")
-    elif context.user_data.get('awaiting_coupon_max'):
-        try:
-            max_uses = int(update.message.text)
-        except ValueError:
-            await update.message.reply_text("❌ عدد.")
-            return
-        context.user_data['coupon_max'] = max_uses
-        context.user_data['awaiting_coupon_max'] = False
-        context.user_data['awaiting_coupon_code'] = True
-        await update.message.reply_text("🔤 کد:")
-    elif context.user_data.get('awaiting_coupon_code'):
-        code = update.message.text.strip().upper()
-        percent = context.user_data.get('coupon_percent')
-        max_uses = context.user_data.get('coupon_max')
-        dm.add_coupon(code, percent, max_uses)
-        clear_states(context)
-        await update.message.reply_text(f"✅ کد `{code}` ساخته شد.")
-
-
-async def del_coupon_prompt(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    clear_states(ctx)
-    ctx.user_data['awaiting_coupon_delete'] = True
-    await msg.reply_text("🗑️ کد مورد نظر:")
-
-
-async def handle_del_coupon(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_coupon_delete'):
-        return
-    code = update.message.text.strip().upper()
-    if dm.delete_coupon(code):
-        await update.message.reply_text(f"✅ حذف شد.")
-    else:
-        await update.message.reply_text("❌ پیدا نشد.")
-    clear_states(context)
-
-
-async def ref_settings_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not dm.is_owner(update.effective_user.id):
-        return
-    s = dm.get_ref_settings()
-    text = f"🎁 **رفرال**\n💰 پاداش: {fmt(s.get('bonus', 5000))} ت\n🔘 {'✅ فعال' if s.get('enabled') else '❌ غیرفعال'}"
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("💰 تغییر پاداش", callback_data="set_ref_bonus")],
-        [InlineKeyboardButton("🔘 روشن/خاموش", callback_data="toggle_ref")],
-        [InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")]
-    ])
-    await update.message.reply_text(text, parse_mode="Markdown", reply_markup=kb)
-
-
-async def set_ref_bonus_prompt(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    clear_states(ctx)
-    ctx.user_data['awaiting_ref_bonus'] = True
-    await msg.reply_text("💰 پاداش:")
-
-
-async def handle_set_ref_bonus(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_ref_bonus'):
-        return
-    try:
-        bonus = int(update.message.text.strip())
-        if bonus < 0:
-            raise ValueError
-    except ValueError:
-        await update.message.reply_text("❌ عدد مثبت.")
-        return
-    s = dm.get_ref_settings()
-    dm.set_ref_settings(bonus, s.get('min_purchase', 0), s.get('enabled', True))
-    clear_states(context)
-    await update.message.reply_text(f"✅ پاداش: {fmt(bonus)} ت")
-
-
-async def toggle_ref(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    s = dm.get_ref_settings()
-    dm.set_ref_settings(s.get('bonus', 5000), s.get('min_purchase', 0), not s.get('enabled', True))
-    new_s = dm.get_ref_settings()
-    await msg.reply_text(f"✅ {'فعال' if new_s['enabled'] else 'غیرفعال'} شد.")
-
-
-async def show_orders_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("📥 در انتظار", callback_data="ord_waiting")],
-        [InlineKeyboardButton("✅ تکمیل شده", callback_data="ord_completed")],
-        [InlineKeyboardButton("❌ رد شده", callback_data="ord_rejected")],
-        [InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")]
-    ])
-    await update.message.reply_text("📋 **سفارش‌ها**", reply_markup=kb)
-
-
-async def show_orders_by_status(upd, ctx, statuses):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-        is_callback = True
-    else:
-        msg = upd.message
-        is_callback = False
-    orders = [o for o in dm.data["orders"] if o.get("status") in statuses]
-    orders = sorted(orders, key=lambda x: x.get("date", ""), reverse=True)
-    if not orders:
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")]])
-        if is_callback:
-            await safe_edit(msg, "📭 سفارشی نیست.", reply_markup=kb)
-        else:
-            await msg.reply_text("📭 سفارشی نیست.", reply_markup=kb)
-        return
-    kb = []
-    for o in orders[:20]:
-        kb.append([InlineKeyboardButton(f"#{o['order_id'][-10:]} | {fmt(o['total'])} ت", callback_data=f"orddet_{o['order_id']}")])
-    kb.append([InlineKeyboardButton("🗑️ خالی کردن", callback_data=f"clrord_{'_'.join(statuses)}")])
-    kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")])
-    title = "📥 در انتظار" if "waiting_admin" in statuses else ("✅ تکمیل" if "completed" in statuses else "❌ رد")
-    markup = InlineKeyboardMarkup(kb)
-    if is_callback:
-        await safe_edit(msg, title, reply_markup=markup)
-    else:
-        await msg.reply_text(title, reply_markup=markup)
-
-
-async def clear_orders(query: CallbackQuery, ctx, statuses_str):
-    statuses = statuses_str.split('_')
-    orders_to_remove = [o for o in dm.data["orders"] if o.get("status") in statuses]
-    if not orders_to_remove:
-        await query.edit_message_text("📭 چیزی نیست.")
-        return
-    for o in orders_to_remove:
-        u = dm.get_user(o.get("user_id", ""))
-        if o["order_id"] in u.get("orders", []):
-            u["orders"].remove(o["order_id"])
-    dm.data["orders"] = [o for o in dm.data["orders"] if o.get("status") not in statuses]
-    dm.save_data()
-    await query.edit_message_text(f"✅ {len(orders_to_remove)} حذف شد.")
-
-
-async def view_order_detail(query: CallbackQuery, ctx, oid):
-    o = dm.get_order(oid)
-    if not o:
-        await query.answer("یافت نشد")
-        return
-    ud = user_display(o.get("user_id", ""), o.get("username", ""))
-    items = "\n".join(f"{i+1}. {it['name']} - {fmt(it['price'])} ت" for i, it in enumerate(o.get("items", [])))
-    text = f"🆔 `{o['order_id']}`\n👤 {ud}\n💰 {fmt(o['total'])} ت\n"
-    if o.get('discount'):
-        text += f"🎟️ {o['discount']}%\n"
-    text += f"📅 {o.get('date', '')}\n📌 {o['status']}\n━━━━━━━━━━\n{items}"
-    kb = []
-    if o['status'] == 'waiting_admin':
-        kb.append([InlineKeyboardButton("✅ تأیید", callback_data=f"appr_{oid}"), InlineKeyboardButton("❌ رد", callback_data=f"rej_{oid}")])
-    if o.get('account_info'):
-        kb.append([InlineKeyboardButton("📤 کانفیگ", callback_data=f"vcfg_{oid}")])
-    kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")])
-    await safe_edit(query.message, text, reply_markup=InlineKeyboardMarkup(kb))
-
-
-async def approve_order_prompt(query: CallbackQuery, ctx, oid):
-    o = dm.get_order(oid)
-    if not o or o['status'] != 'waiting_admin':
-        await query.answer("قابل تأیید نیست.")
-        return
-    auto_configs = []
-    for item in o.get('items', []):
-        p = dm.get_product(item['id'])
-        if p and p.get('configs') and len(p['configs']) > 0:
-            auto_configs.append(p['configs'][0])
-    if auto_configs:
-        await query.edit_message_text(
-            f"📤 تأیید `{oid}`\n🔑 {len(auto_configs)} کانفیگ آماده.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🤖 خودکار", callback_data=f"autocfg_{oid}")],
-                [InlineKeyboardButton("✏️ دستی", callback_data=f"manualcfg_{oid}")],
-                [InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")]
-            ])
-        )
-    else:
-        clear_states(ctx)
-        ctx.user_data['sending_config_for'] = oid
-        await query.edit_message_text(f"📤 کانفیگ `{oid}` رو بفرست:")
-
-
-async def send_config_auto(query: CallbackQuery, ctx, oid):
-    o = dm.get_order(oid)
-    if not o:
-        return
-
-    sent_configs = []
-    config_rollback = []
-    for item in o.get('items', []):
-        p = dm.get_product(item['id'])
-        if p and p.get('configs') and len(p['configs']) > 0:
-            cfg = p['configs'].pop(0)
-            sent_configs.append(cfg)
-            config_rollback.append((item['id'], cfg))
-            dm.save_data()
-
-    if not sent_configs:
-        await query.answer("❌ کانفیگ نیست.", show_alert=True)
-        return
-
-    target = int(o['user_id'])
-    cfg_text = "\n\n".join(sent_configs)
-    try:
-        await ctx.bot.send_message(target, f"🎁 **سفارش {oid}**\n\n`{cfg_text}`", parse_mode="Markdown")
+        cl.load_settings(sf)
+        cl.get_timeline_feed()
+    except LoginRequired:
+        return None, "سشن منقضی شده — دوباره اضافه کن"
     except Exception as e:
-        for pid, cfg in config_rollback:
-            p = dm.get_product(pid)
-            if p:
-                p.setdefault("configs", []).insert(0, cfg)
-        dm.save_data()
-        await query.edit_message_text(f"❌ خطا در ارسال: {e}\n\n(کانفیگ‌ها برگشت داده شدند)")
-        return
+        return None, str(e)[:100]
+    return cl, None
 
-    for it in o.get('items', []):
-        dm.adjust_stock(it['id'], -1)
-    dm.update_order(oid, {"status": "completed", "account_info": cfg_text})
-    await query.edit_message_text("✅ ارسال شد.")
-
-
-async def send_config_manual(query: CallbackQuery, ctx, oid):
-    clear_states(ctx)
-    ctx.user_data['sending_config_for'] = oid
-    await query.edit_message_text(f"📤 کانفیگ سفارش `{oid}` رو بفرست:")
-
-
-async def send_config(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    oid = context.user_data.get('sending_config_for')
-    if not oid:
-        return False
-    o = dm.get_order(oid)
-    if not o:
-        context.user_data.pop('sending_config_for', None)
-        return True
-    target = int(o['user_id'])
-    cfg = update.message.text or update.message.caption or "کانفیگ"
+def insta_report_user_blocking(key, target_username, reason_id, text, count):
+    cl, err = insta_load_client(key)
+    if err:
+        return 0, count, err
     try:
-        if update.message.photo:
-            await context.bot.send_photo(target, update.message.photo[-1].file_id, caption=f"🎁 **سفارش {oid}**\n\n{cfg}")
-        elif update.message.document:
-            await context.bot.send_document(target, update.message.document.file_id, caption=f"🎁 **سفارش {oid}**\n\n{cfg}")
-        else:
-            await context.bot.send_message(target, f"🎁 **سفارش {oid}**\n\n{cfg}")
-        for it in o.get('items', []):
-            dm.adjust_stock(it['id'], -1)
-        dm.update_order(oid, {"status": "completed", "account_info": cfg})
-        context.user_data.pop('sending_config_for', None)
-        await update.message.reply_text(f"✅ ارسال شد.")
+        uid = cl.user_id_from_username(target_username)
+    except UserNotFound:
+        return 0, count, "کاربر هدف پیدا نشد"
     except Exception as e:
-        await update.message.reply_text(f"❌ خطا: {e}")
-    return True
-
-
-async def view_config(query: CallbackQuery, ctx, oid):
-    o = dm.get_order(oid)
-    if not o or not o.get('account_info'):
-        await query.answer("نیست.")
-        return
-    await safe_edit(query.message, f"**کانفیگ {oid}:**\n\n{o['account_info']}", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙", callback_data=f"orddet_{oid}")]]))
-
-
-async def reject_order(query: CallbackQuery, ctx, oid):
-    o = dm.get_order(oid)
-    if not o or o['status'] != 'waiting_admin':
-        await query.answer("قابل رد نیست.")
-        return
-    if o.get('payment_method') == 'wallet':
-        u = dm.get_user(o['user_id'])
-        u['balance'] = u.get('balance', 0) + o['total']
-        dm.save_data()
-        try:
-            await ctx.bot.send_message(int(o['user_id']), f"❌ سفارش `{oid}` رد شد.\n💰 {fmt(o['total'])} ت برگشت.")
-        except Exception:
-            pass
-    dm.update_order(oid, {"status": "rejected"})
-    await query.answer("رد شد")
-    await show_orders_by_status(query, ctx, ['waiting_admin'])
-
-
-async def show_topup_requests(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-        is_callback = True
-    else:
-        msg = upd.message
-        is_callback = False
-    pending = [r for r in dm.data["topup_requests"] if r.get("status") == "pending"]
-    if not pending:
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")]])
-        if is_callback:
-            await safe_edit(msg, "📭 درخواستی نیست.", reply_markup=kb)
-        else:
-            await msg.reply_text("📭 درخواستی نیست.", reply_markup=kb)
-        return
-    kb = []
-    for r in pending[:20]:
-        kb.append([InlineKeyboardButton(f"#{r['request_id'][-10:]} | {fmt(r['amount'])} ت", callback_data=f"topdet_{r['request_id']}")])
-    kb.append([InlineKeyboardButton("🗑️ خالی کردن", callback_data="clrtop")])
-    kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")])
-    markup = InlineKeyboardMarkup(kb)
-    if is_callback:
-        await safe_edit(msg, "💰 **درخواست‌های شارژ**", reply_markup=markup)
-    else:
-        await msg.reply_text("💰 **درخواست‌های شارژ**", reply_markup=markup)
-
-
-async def clear_topups(query: CallbackQuery, ctx):
-    pending = [r for r in dm.data["topup_requests"] if r.get("status") == "pending"]
-    if not pending:
-        await query.edit_message_text("📭 چیزی نیست.")
-        return
-    dm.data["topup_requests"] = [r for r in dm.data["topup_requests"] if r.get("status") != "pending"]
-    dm.save_data()
-    await query.edit_message_text(f"✅ {len(pending)} حذف شد.")
-
-
-async def view_topup_detail(query: CallbackQuery, ctx, rid):
-    r = dm.get_topup(rid)
-    if not r:
-        await query.answer("یافت نشد")
-        return
-    ud = user_display(r.get("user_id", ""), r.get("username", ""))
-    text = f"💰 **شارژ**\n🆔 `{r['request_id']}`\n👤 {ud}\n💰 {fmt(r['amount'])} ت\n📅 {r.get('date', '')}"
-    kb = [[InlineKeyboardButton("✅ تأیید", callback_data=f"apprtop_{rid}"), InlineKeyboardButton("❌ رد", callback_data=f"rejtop_{rid}")], [InlineKeyboardButton("🔙 بازگشت", callback_data="admin_topup")]]
-    if r.get('receipt_photo'):
-        try:
-            await query.message.delete()
-        except Exception:
-            pass
-        await ctx.bot.send_photo(query.message.chat_id, r['receipt_photo'], caption=text, reply_markup=InlineKeyboardMarkup(kb))
-    else:
-        await safe_edit(query.message, text, reply_markup=InlineKeyboardMarkup(kb))
-
-
-async def approve_topup(query: CallbackQuery, ctx, rid):
-    r = dm.get_topup(rid)
-    if not r or r['status'] != 'pending':
-        await query.answer("قابل تأیید نیست.")
-        return
-    u = dm.get_user(r['user_id'])
-    u['balance'] = u.get('balance', 0) + r['amount']
-    dm.save_data()
-    dm.update_topup(rid, {"status": "approved"})
-    await query.answer("تأیید شد")
-    try:
-        await ctx.bot.send_message(int(r['user_id']), f"✅ شارژ تأیید شد.\n💰 {fmt(r['amount'])} ت")
-    except Exception:
-        pass
-    await show_topup_requests(query, ctx)
-
-
-async def reject_topup(query: CallbackQuery, ctx, rid):
-    r = dm.get_topup(rid)
-    if not r or r['status'] != 'pending':
-        await query.answer("قابل رد نیست.")
-        return
-    dm.update_topup(rid, {"status": "rejected"})
-    await query.answer("رد شد")
-    try:
-        await ctx.bot.send_message(int(r['user_id']), "❌ درخواست شارژ رد شد.")
-    except Exception:
-        pass
-    await show_topup_requests(query, ctx)
-
-
-async def user_check_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    clear_states(context)
-    context.user_data['awaiting_user_check'] = True
-    await update.message.reply_text("👤 شناسه:")
-
-
-async def handle_user_check(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    uid = update.message.text.strip()
-    if not uid.isdigit():
-        await update.message.reply_text("❌ عدد.")
-        return
-    u = dm.get_user(uid)
-    banned = dm.is_banned(uid)
-    owner_badge = " 👑" if dm.is_owner(uid) else (" 🛡" if dm.is_admin(uid) else "")
-    test_badge = "🧪 استفاده شده" if u.get("test_used") else "❌ استفاده نشده"
-    clear_states(context)
-    await update.message.reply_text(
-        f"👤 `{uid}`{owner_badge}\n📛 {u.get('first_name', '-')}\n"
-        f"💰 {fmt(u.get('balance', 0))} ت\n📦 {len(u.get('orders', []))}\n"
-        f"🧪 تست: {test_badge}\n🚫 {'مسدود' if banned else 'فعال'}"
-    )
-
-
-async def ban_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    clear_states(context)
-    context.user_data['awaiting_ban_toggle'] = True
-    await update.message.reply_text("🚫 شناسه:")
-
-
-async def handle_ban_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    uid = update.message.text.strip()
-    if not uid.isdigit():
-        await update.message.reply_text("❌ عدد.")
-        return
-    if dm.is_banned(uid):
-        dm.unban(uid)
-        await update.message.reply_text(f"✅ آزاد شد.")
-    else:
-        dm.ban(uid)
-        await update.message.reply_text(f"🚫 مسدود شد.")
-    clear_states(context)
-
-
-async def wallet_admin_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    clear_states(context)
-    context.user_data['awaiting_wallet_user'] = True
-    await update.message.reply_text("💰 شناسه:")
-
-
-async def handle_wallet_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if context.user_data.get('awaiting_wallet_user'):
-        uid = update.message.text.strip()
-        if not uid.isdigit():
-            await update.message.reply_text("❌ عدد.")
-            return
-        context.user_data['wallet_target'] = uid
-        context.user_data['awaiting_wallet_user'] = False
-        context.user_data['awaiting_wallet_amount'] = True
-        u = dm.get_user(uid)
-        await update.message.reply_text(f"موجودی: {fmt(u.get('balance', 0))} ت\nمبلغ (مثبت/منفی):")
-    elif context.user_data.get('awaiting_wallet_amount'):
-        try:
-            amount = int(update.message.text.strip())
-        except ValueError:
-            await update.message.reply_text("❌ عدد.")
-            return
-        uid = context.user_data.get('wallet_target')
-        u = dm.get_user(uid)
-        u['balance'] = max(0, u.get('balance', 0) + amount)
-        dm.save_data()
-        clear_states(context)
-        await update.message.reply_text(f"✅ {fmt(u['balance'])} ت")
-
-
-async def dm_user_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not dm.is_owner(update.effective_user.id):
-        return
-    clear_states(context)
-    context.user_data['awaiting_dm_user'] = True
-    await update.message.reply_text("✉️ شناسه کاربر:")
-
-
-async def handle_dm_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    uid = update.message.text.strip()
-    if not uid.isdigit():
-        await update.message.reply_text("❌ عدد.")
-        return
-    u = dm.get_user(uid)
-    context.user_data['dm_target_user'] = uid
-    context.user_data['awaiting_dm_user'] = False
-    context.user_data['awaiting_dm_text'] = True
-    await update.message.reply_text(f"👤 {u.get('first_name', '?')}\n\nمتن پیام:")
-
-
-async def handle_dm_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_dm_text'):
-        return
-    target = context.user_data.get('dm_target_user')
-    msg = update.message
-    text = msg.text or msg.caption or ""
-    entities = msg.entities or msg.caption_entities or []
-    try:
-        await context.bot.send_message(int(target), f"📩 **از مدیریت:**\n\n{text}", entities=entities)
-        await update.message.reply_text("✅ ارسال شد.")
-    except Exception as e:
-        await update.message.reply_text(f"❌ خطا: {e}")
-    clear_states(context)
-
-
-async def set_support_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not dm.is_owner(update.effective_user.id):
-        return
-    clear_states(context)
-    context.user_data['awaiting_support'] = True
-    await update.message.reply_text("🛠 آیدی پشتیبانی:")
-
-
-async def handle_settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if context.user_data.get('awaiting_support'):
-        dm.data["support_username"] = update.message.text.strip()
-        dm.save_data()
-        clear_states(context)
-        await update.message.reply_text("✅ ثبت شد.")
-
-
-# =========================================================
-#                     مالکین / ادمین‌ها
-# =========================================================
-
-async def owners_management_menu(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        user = upd.from_user
-        await answer_cb(upd)
-        is_callback = True
-    else:
-        msg = upd.message
-        user = upd.effective_user
-        is_callback = False
-
-    if not dm.is_owner(user.id):
-        await msg.reply_text("❌ فقط مالکین.")
-        return
-
-    owners = dm.get_owners_list()
-    text = f"👑 **مدیریت مالکین**\n📊 تعداد: {len(owners)}\n\n"
-    for i, oid in enumerate(owners, 1):
-        u = dm.data["users"].get(str(oid), {})
-        name = u.get("first_name", "ناشناس") or "ناشناس"
-        src = " 🔒" if dm.is_source_owner(oid) else ""
-        text += f"{i}. `{oid}`{src}\n   📛 {name}\n\n"
-    text += "🔒 = سورس"
-
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("➕ افزودن", callback_data="owner_add")],
-        [InlineKeyboardButton("🗑️ حذف", callback_data="owner_del_menu")],
-        [InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")]
-    ])
-    if is_callback:
-        await safe_edit(msg, text, reply_markup=kb)
-    else:
-        await msg.reply_text(text, reply_markup=kb)
-
-
-async def owner_add_prompt(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    clear_states(ctx)
-    ctx.user_data['awaiting_add_owner'] = True
-    await msg.reply_text("👑 آیدی عددی مالک جدید:")
-
-
-async def owner_remove_menu(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    owners = dm.get_owners_list()
-    removable = [o for o in owners if not dm.is_source_owner(o)]
-    if not removable:
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="owners_menu")]])
-        await safe_edit(msg, "❌ هیچ مالکی قابل حذف نیست.", reply_markup=kb)
-        return
-    kb = []
-    for oid in removable:
-        u = dm.data["users"].get(str(oid), {})
-        kb.append([InlineKeyboardButton(f"❌ {u.get('first_name', 'ناشناس')} | {oid}", callback_data=f"owner_del_{oid}")])
-    kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data="owners_menu")])
-    await safe_edit(msg, "کدوم؟", reply_markup=InlineKeyboardMarkup(kb))
-
-
-async def owner_delete_confirm(upd, ctx, target_id):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    if dm.is_source_owner(target_id):
-        await answer_cb(upd, "❌ مالک سورس!", show_alert=True)
-        return
-    u = dm.data["users"].get(str(target_id), {})
-    kb = [[InlineKeyboardButton("✅ بله", callback_data=f"owner_delok_{target_id}")], [InlineKeyboardButton("❌ انصراف", callback_data="owner_del_menu")]]
-    await safe_edit(msg, f"⚠️ حذف {u.get('first_name', 'ناشناس')}؟", reply_markup=InlineKeyboardMarkup(kb))
-
-
-async def owner_delete_execute(upd, ctx, target_id):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        actor = upd.from_user
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-        actor = upd.effective_user
-    if dm.is_source_owner(target_id):
-        await msg.reply_text("❌ مالک سورس!")
-        return
-    if str(target_id) == str(actor.id):
-        await msg.reply_text("❌ خودت رو نمی‌تونی!")
-        return
-    if dm.remove_owner(target_id):
-        dm.add_admin_log(actor.id, target_id, "حذف مالک")
-        try:
-            await ctx.bot.send_message(int(target_id), "❌ از مالکین حذف شدی.")
-        except Exception:
-            pass
-        await msg.reply_text(f"✅ حذف شد.")
-    else:
-        await msg.reply_text("❌ نشد.")
-
-
-async def handle_owner_edit(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    uid = update.message.text.strip()
-    if not uid.isdigit():
-        await update.message.reply_text("❌ فقط عدد.")
-        return
-    if context.user_data.get('awaiting_add_owner'):
-        actor = update.effective_user.id
-        if dm.add_owner(uid):
-            dm.add_admin_log(actor, uid, "افزودن مالک")
-            clear_states(context)
-            await update.message.reply_text(f"✅ اضافه شد.")
-            try:
-                await context.bot.send_message(int(uid), "👑 مالک شدی!")
-            except Exception:
-                pass
-        else:
-            await update.message.reply_text("❌ از قبل مالکه.")
-
-
-async def admins_management_menu(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        user = upd.from_user
-        await answer_cb(upd)
-        is_callback = True
-    else:
-        msg = upd.message
-        user = upd.effective_user
-        is_callback = False
-    if not dm.is_owner(user.id):
-        await msg.reply_text("❌ فقط مالکین.")
-        return
-    admins = dm.get_admins_list()
-    text = f"🛡 **مدیریت ادمین‌ها**\n📊 تعداد: {len(admins)}\n\n"
-    if not admins:
-        text += "❌ ادمینی نیست."
-    else:
-        for i, aid in enumerate(admins, 1):
-            u = dm.data["users"].get(str(aid), {})
-            src = " 🔒" if dm.is_source_admin(aid) else ""
-            text += f"{i}. `{aid}`{src}\n   📛 {u.get('first_name', 'ناشناس')}\n\n"
-    text += "🔒 = سورس"
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("➕ افزودن", callback_data="admin_add")],
-        [InlineKeyboardButton("🗑️ حذف", callback_data="admin_del_menu")],
-        [InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")]
-    ])
-    if is_callback:
-        await safe_edit(msg, text, reply_markup=kb)
-    else:
-        await msg.reply_text(text, reply_markup=kb)
-
-
-async def admin_add_prompt(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    clear_states(ctx)
-    ctx.user_data['awaiting_add_admin'] = True
-    await msg.reply_text("🛡 آیدی عددی ادمین جدید:")
-
-
-async def admin_remove_menu(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    admins = dm.get_admins_list()
-    removable = [a for a in admins if not dm.is_source_admin(a)]
-    if not removable:
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="admins_menu")]])
-        await safe_edit(msg, "❌ ادمینی قابل حذف نیست.", reply_markup=kb)
-        return
-    kb = []
-    for aid in removable:
-        u = dm.data["users"].get(str(aid), {})
-        kb.append([InlineKeyboardButton(f"❌ {u.get('first_name', 'ناشناس')} | {aid}", callback_data=f"admin_del_{aid}")])
-    kb.append([InlineKeyboardButton("🔙 بازگشت", callback_data="admins_menu")])
-    await safe_edit(msg, "کدوم؟", reply_markup=InlineKeyboardMarkup(kb))
-
-
-async def admin_delete_confirm(upd, ctx, target_id):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    if dm.is_source_admin(target_id):
-        await answer_cb(upd, "❌ سورس!", show_alert=True)
-        return
-    u = dm.data["users"].get(str(target_id), {})
-    kb = [[InlineKeyboardButton("✅ بله", callback_data=f"admin_delok_{target_id}")], [InlineKeyboardButton("❌ انصراف", callback_data="admin_del_menu")]]
-    await safe_edit(msg, f"⚠️ حذف {u.get('first_name', 'ناشناس')}؟", reply_markup=InlineKeyboardMarkup(kb))
-
-
-async def admin_delete_execute(upd, ctx, target_id):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        actor = upd.from_user
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-        actor = upd.effective_user
-    if dm.is_source_admin(target_id):
-        await msg.reply_text("❌ سورس!")
-        return
-    if dm.remove_admin(target_id):
-        dm.add_admin_log(actor.id, target_id, "حذف ادمین")
-        try:
-            await ctx.bot.send_message(int(target_id), "❌ از ادمین‌ها حذف شدی.")
-        except Exception:
-            pass
-        await msg.reply_text(f"✅ حذف شد.")
-    else:
-        await msg.reply_text("❌ پیدا نشد.")
-
-
-async def handle_admin_edit(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    uid = update.message.text.strip()
-    if not uid.isdigit():
-        await update.message.reply_text("❌ فقط عدد.")
-        return
-    if context.user_data.get('awaiting_add_admin'):
-        actor = update.effective_user.id
-        if dm.add_admin(uid):
-            dm.add_admin_log(actor, uid, "افزودن ادمین")
-            clear_states(context)
-            await update.message.reply_text(f"✅ اضافه شد.")
-            try:
-                await context.bot.send_message(int(uid), "🛡 ادمین شدی!")
-            except Exception:
-                pass
-        else:
-            await update.message.reply_text("❌ از قبل هست.")
-
-
-async def show_admin_logs(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-        is_callback = True
-    else:
-        msg = upd.message
-        is_callback = False
-    logs = dm.get_admin_logs(30)
-    if not logs:
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")]])
-        if is_callback:
-            await safe_edit(msg, "📭 خالیه.", reply_markup=kb)
-        else:
-            await msg.reply_text("📭 خالیه.", reply_markup=kb)
-        return
-    text = "📜 **آخرین تغییرات**\n\n"
-    for log in logs:
-        actor_u = dm.data["users"].get(str(log["actor"]), {})
-        target_u = dm.data["users"].get(str(log["target"]), {})
-        text += f"🔹 **{log['action']}**\n👤 {actor_u.get('first_name', '?')} → 🎯 {target_u.get('first_name', '?')}\n📅 {log['date']}\n\n"
-    kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")]])
-    if is_callback:
-        await safe_edit(msg, text, reply_markup=kb)
-    else:
-        await msg.reply_text(text, reply_markup=kb)
-
-
-# =========================================================
-#             🔒 عضویت اجباری (پنل ادمین)
-# =========================================================
-
-async def force_join_menu(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        user = upd.from_user
-        await answer_cb(upd)
-        is_callback = True
-    else:
-        msg = upd.message
-        user = upd.effective_user
-        is_callback = False
-
-    if not dm.is_owner(user.id):
-        await msg.reply_text("❌ فقط مالکین.")
-        return
-
-    fj = dm.get_force_join()
-    status = "✅ فعال" if fj.get("enabled") else "❌ غیرفعال"
-
-    text = (
-        f"🔒 **مدیریت عضویت اجباری**\n━━━━━━━━━━━━━━━\n"
-        f"📊 وضعیت کلی: {status}\n\n"
-        f"📢 کانال:\n   • نیاز: {'✅' if fj.get('require_channel') else '❌'}\n   • آیدی: `{fj.get('channel_id') or 'تنظیم نشده'}`\n   • لینک: {fj.get('channel_link') or 'تنظیم نشده'}\n\n"
-        f"👥 گروه:\n   • نیاز: {'✅' if fj.get('require_group') else '❌'}\n   • آیدی: `{fj.get('group_id') or 'تنظیم نشده'}`\n   • لینک: {fj.get('group_link') or 'تنظیم نشده'}\n\n"
-        f"📝 پیام:\n{fj.get('message', '')}\n━━━━━━━━━━━━━━━"
-    )
-
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton(f"{'🔴 غیرفعال کن' if fj.get('enabled') else '🟢 فعال کن'}", callback_data="fj_toggle")],
-        [InlineKeyboardButton("📢 تنظیم کانال", callback_data="fj_channel")],
-        [InlineKeyboardButton("👥 تنظیم گروه", callback_data="fj_group")],
-        [InlineKeyboardButton("📝 تغییر پیام", callback_data="fj_message")],
-        [InlineKeyboardButton("🔙 بازگشت", callback_data="admin_back")]
-    ])
-
-    if is_callback:
-        await safe_edit(msg, text, reply_markup=kb)
-    else:
-        await msg.reply_text(text, reply_markup=kb)
-
-
-async def fj_toggle(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    fj = dm.get_force_join()
-    new_state = not fj.get("enabled", False)
-    dm.set_force_join({"enabled": new_state})
-    await answer_cb(upd, f"{'✅ فعال شد' if new_state else '❌ غیرفعال شد'}", show_alert=True)
-    await force_join_menu(upd, ctx)
-
-
-async def fj_channel_prompt(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    clear_states(ctx)
-    ctx.user_data['awaiting_channel_id'] = True
-    await msg.reply_text(
-        "📢 **تنظیم کانال**\n\n🔹 مرحله ۱ از ۲\n\n"
-        "آیدی عددی کانال رو بفرست:\nمثال: `-1001234567890`\n\n"
-        "برای حذف کانال، بنویس: `حذف`"
-    )
-
-
-async def handle_channel_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_channel_id'):
-        return False
-    text = update.message.text.strip()
-    if text == "حذف":
-        dm.set_force_join({"channel_id": "", "channel_link": "", "require_channel": False})
-        clear_states(context)
-        await update.message.reply_text("✅ کانال حذف شد.")
-        return True
-    channel_id = text
-    if text.startswith("https://t.me/"):
-        channel_id = "@" + text.replace("https://t.me/", "")
-    context.user_data['new_channel_id'] = channel_id
-    context.user_data['awaiting_channel_id'] = False
-    context.user_data['awaiting_channel_link'] = True
-    await update.message.reply_text("✅ ثبت شد\n\n🔹 مرحله ۲ از ۲\n\nحالا لینک کانال رو بفرست:")
-    return True
-
-
-async def handle_channel_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_channel_link'):
-        return False
-    link = update.message.text.strip()
-    channel_id = context.user_data.get('new_channel_id')
-    dm.set_force_join({"channel_id": channel_id, "channel_link": link, "require_channel": True})
-    clear_states(context)
-    await update.message.reply_text(f"✅ **کانال تنظیم شد**\n📢 `{channel_id}`\n🔗 {link}")
-    return True
-
-
-async def fj_group_prompt(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    clear_states(ctx)
-    ctx.user_data['awaiting_group_id'] = True
-    await msg.reply_text(
-        "👥 **تنظیم گروه**\n\n🔹 مرحله ۱ از ۲\n\n"
-        "آیدی عددی گروه رو بفرست:\nمثال: `-1001234567890`\n\n"
-        "برای حذف گروه، بنویس: `حذف`"
-    )
-
-
-async def handle_group_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_group_id'):
-        return False
-    text = update.message.text.strip()
-    if text == "حذف":
-        dm.set_force_join({"group_id": "", "group_link": "", "require_group": False})
-        clear_states(context)
-        await update.message.reply_text("✅ گروه حذف شد.")
-        return True
-    group_id = text
-    if text.startswith("https://t.me/"):
-        group_id = "@" + text.replace("https://t.me/", "")
-    context.user_data['new_group_id'] = group_id
-    context.user_data['awaiting_group_id'] = False
-    context.user_data['awaiting_group_link'] = True
-    await update.message.reply_text("✅ ثبت شد\n\n🔹 مرحله ۲ از ۲\n\nحالا لینک گروه رو بفرست:")
-    return True
-
-
-async def handle_group_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_group_link'):
-        return False
-    link = update.message.text.strip()
-    group_id = context.user_data.get('new_group_id')
-    dm.set_force_join({"group_id": group_id, "group_link": link, "require_group": True})
-    clear_states(context)
-    await update.message.reply_text(f"✅ **گروه تنظیم شد**\n👥 `{group_id}`\n🔗 {link}")
-    return True
-
-
-async def fj_message_prompt(upd, ctx):
-    if isinstance(upd, CallbackQuery):
-        msg = upd.message
-        await answer_cb(upd)
-    else:
-        msg = upd.message
-    clear_states(ctx)
-    ctx.user_data['awaiting_forced_message'] = True
-    current = dm.get_force_join().get("message", "")
-    await msg.reply_text(f"📝 **تغییر پیام**\n\nمتن فعلی:\n{current}\n\nمتن جدید:")
-
-
-async def handle_forced_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not context.user_data.get('awaiting_forced_message'):
-        return False
-    dm.set_force_join({"message": update.message.text})
-    clear_states(context)
-    await update.message.reply_text("✅ پیام تغییر کرد.")
-    return True
-
-
-# =========================================================
-#             📢 پیام همگانی
-# =========================================================
-
-async def broadcast_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not dm.is_owner(update.effective_user.id):
-        return
-    clear_states(context)
-    context.user_data['awaiting_broadcast'] = True
-    await update.message.reply_text(
-        "📢 **پیام همگانی**\n\n"
-        "پیامت رو بفرست:\n"
-        "• متن (با ایموجی پرمیوم)\n"
-        "• عکس با کپشن\n"
-        "• ویدیو با کپشن\n"
-        "• فایل با کپشن\n\n"
-        "برای انصراف /cancel"
-    )
-
-
-async def handle_broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    msg = update.message
-    users = dm.data["users"]
-    sent = 0
+        return 0, count, str(e)[:80]
+    success = 0
     failed = 0
-    sent_msgs = []
+    for i in range(count):
+        try:
+            cl.private_request(
+                "users/{}/report/".format(uid),
+                data={"reason_id": reason_id, "text": text, "is_disabled": "false"}
+            )
+            success += 1
+        except PleaseWaitFewMinutes:
+            return success, failed + (count - i), "PleaseWait"
+        except Exception:
+            failed += 1
+        time.sleep(random.uniform(3, 6))
+    return success, failed, None
 
-    total = len(users)
-    await update.message.reply_text(f"⏳ در حال ارسال به {total} کاربر...")
+def insta_report_media_blocking(key, media_url_or_pk, reason_id, text, count):
+    cl, err = insta_load_client(key)
+    if err:
+        return 0, count, err
+    try:
+        if "instagram.com" in media_url_or_pk:
+            pk = cl.media_pk_from_url(media_url_or_pk)
+        else:
+            pk = media_url_or_pk
+    except Exception:
+        return 0, count, "لینک پست نامعتبر"
+    success = 0
+    failed = 0
+    for i in range(count):
+        try:
+            cl.private_request(
+                "media/{}/report/".format(pk),
+                data={"reason_id": reason_id, "text": text}
+            )
+            success += 1
+        except PleaseWaitFewMinutes:
+            return success, failed + (count - i), "PleaseWait"
+        except Exception:
+            failed += 1
+        time.sleep(random.uniform(3, 6))
+    return success, failed, None
 
-    if msg.photo:
-        file_id = msg.photo[-1].file_id
-        caption = msg.caption or ""
-        entities = msg.caption_entities or []
-        for uid in users:
-            try:
-                m = await context.bot.send_photo(int(uid), file_id, caption=caption, caption_entities=entities)
-                sent += 1
-                sent_msgs.append({"chat_id": int(uid), "message_id": m.message_id})
-            except Exception as e:
-                failed += 1
-                logger.error(f"Broadcast photo to {uid}: {e}")
-    elif msg.video:
-        file_id = msg.video.file_id
-        caption = msg.caption or ""
-        entities = msg.caption_entities or []
-        for uid in users:
-            try:
-                m = await context.bot.send_video(int(uid), file_id, caption=caption, caption_entities=entities)
-                sent += 1
-                sent_msgs.append({"chat_id": int(uid), "message_id": m.message_id})
-            except Exception as e:
-                failed += 1
-                logger.error(f"Broadcast video to {uid}: {e}")
-    elif msg.document:
-        file_id = msg.document.file_id
-        caption = msg.caption or ""
-        entities = msg.caption_entities or []
-        for uid in users:
-            try:
-                m = await context.bot.send_document(int(uid), file_id, caption=caption, caption_entities=entities)
-                sent += 1
-                sent_msgs.append({"chat_id": int(uid), "message_id": m.message_id})
-            except Exception as e:
-                failed += 1
-                logger.error(f"Broadcast doc to {uid}: {e}")
+def load_insta_accounts_from_json(path):
+    with open(path, "r", encoding="utf-8") as f:
+        raw = json.load(f)
+    if isinstance(raw, dict):
+        accounts = raw.get("accounts") or raw.get("users") or []
+        if not accounts and all(isinstance(v, dict) for v in raw.values()):
+            accounts = [dict(v, username=k) for k, v in raw.items()]
+    elif isinstance(raw, list):
+        accounts = raw
     else:
-        text = msg.text or ""
-        entities = msg.entities or []
-        custom_emoji_count = sum(1 for e in entities if e.type == "custom_emoji")
-        logger.info(f"📢 Broadcast: custom_emoji={custom_emoji_count}, entities={len(entities)}")
-        for uid in users:
-            try:
-                m = await context.bot.send_message(int(uid), text, entities=entities)
-                sent += 1
-                sent_msgs.append({"chat_id": int(uid), "message_id": m.message_id})
-            except Exception as e:
-                failed += 1
-                logger.error(f"Broadcast text to {uid}: {e}")
+        accounts = []
+    out = []
+    for a in accounts:
+        if not isinstance(a, dict):
+            continue
+        out.append({
+            "username": a.get("username") or a.get("user") or "",
+            "password": a.get("password") or a.get("pass") or "",
+            "email": a.get("email") or "",
+            "phone": a.get("phone") or a.get("number") or "",
+        })
+    return out
 
-    if sent_msgs:
-        dm.add_broadcast(sent_msgs, msg.text or msg.caption or "")
-    clear_states(context)
+# =============== KEYBOARDS ===============
 
-    entities = msg.entities or msg.caption_entities or []
-    custom_emoji_count = sum(1 for e in entities if e.type == "custom_emoji")
+def main_menu_keyboard(user_id):
+    lang = get_user_lang(user_id) or "fa"
+    if not (is_owner(user_id) or is_admin(user_id)):
+        return None
+    kb = [
+        [
+            Button.inline("📧 ایمیل ریپورتر" if lang == "fa" else "📧 Email Reporter", "menu_email", style="primary"),
+            Button.inline("🚫 تلگرام ریپورتر" if lang == "fa" else "🚫 Telegram Reporter", "menu_telegram", style="primary")
+        ],
+        [
+            Button.inline("📸 اینستاگرام ریپورتر" if lang == "fa" else "📸 Instagram Reporter", "menu_instagram", style="primary")
+        ],
+        [
+            Button.inline("🌐 تغییر زبان" if lang == "fa" else "🌐 Change Language", "change_lang", style="primary"),
+            Button.inline("🎧 پشتیبانی" if lang == "fa" else "🎧 Support", "support_menu", style="primary")
+        ]
+    ]
+    if is_owner(user_id):
+        kb.append([Button.inline("👑 پنل مالک" if lang == "fa" else "👑 Owner Panel", "owner_panel", style="primary")])
+        kb.append([Button.inline("➕ افزودن ادمین" if lang == "fa" else "➕ Add Admin", "add_admin", style="primary")])
+    return kb
 
-    await update.message.reply_text(
-        f"✅ **ارسال کامل شد**\n"
-        f"━━━━━━━━━━━━━━━\n"
-        f"✅ موفق: {sent}\n"
-        f"❌ خطا: {failed}\n"
-        f"📊 کل: {total}\n"
-        f"🎨 ایموجی پرمیوم: {custom_emoji_count}"
+def owner_panel_keyboard(user_id):
+    lang = get_user_lang(user_id) or "fa"
+    return [
+        [
+            Button.inline("📢 پیام همگانی" if lang == "fa" else "📢 Broadcast", "em_broadcast", style="primary"),
+            Button.inline("👤 پیام به کاربر" if lang == "fa" else "👤 Message User", "em_msg_user", style="primary")
+        ],
+        [
+            Button.inline("🚫 بلاک کاربر" if lang == "fa" else "🚫 Block User", "em_block", style="primary"),
+            Button.inline("✅ آنبلاک کاربر" if lang == "fa" else "✅ Unblock User", "em_unblock", style="primary")
+        ],
+        [
+            Button.inline("➕ افزودن ادمین جدید" if lang == "fa" else "➕ Add New Admin", "add_admin", style="primary"),
+            Button.inline("👑 افزودن مالک جدید" if lang == "fa" else "👑 Add New Owner", "add_owner", style="primary")
+        ],
+        [
+            Button.inline("📋 لیست ادمین‌ها" if lang == "fa" else "📋 Admin List", "list_admins", style="primary"),
+            Button.inline("👑 لیست مالکین" if lang == "fa" else "👑 Owner List", "list_owners", style="primary")
+        ],
+        [
+            Button.inline("📢 مدیریت کانال اجباری" if lang == "fa" else "📢 Manage Force Channel", "em_force_channel", style="primary")
+        ],
+        [
+            Button.inline("🔄 مدیریت اشتراک سشن‌ها" if lang == "fa" else "🔄 Manage Session Sharing", "em_manage_sharing", style="primary")
+        ],
+        [
+            Button.inline("🎫 تیکت‌های پشتیبانی" if lang == "fa" else "🎫 Support Tickets", "owner_tickets", style="primary")
+        ],
+        [
+            Button.inline("📊 آمار کلی ربات" if lang == "fa" else "📊 Bot Stats", "owner_stats", style="primary"),
+            Button.inline("⚠️ کاربران بلاک‌شده" if lang == "fa" else "⚠️ Blocked Users", "owner_blocked_list", style="primary")
+        ],
+        [
+            Button.inline("🗑 حذف ادمین" if lang == "fa" else "🗑 Remove Admin", "owner_remove_admin", style="primary"),
+            Button.inline("📅 تمدید اشتراک ادمین" if lang == "fa" else "📅 Extend Admin", "owner_extend_admin", style="primary")
+        ],
+        [
+            Button.inline("💾 بکاپ دیتا" if lang == "fa" else "💾 Backup Data", "owner_backup", style="primary"),
+            Button.inline("🔄 ریست ریپورت‌ها" if lang == "fa" else "🔄 Reset Reports", "owner_reset_reports", style="primary")
+        ],
+        [Button.inline("🔙 بازگشت به منوی اصلی" if lang == "fa" else "🔙 Back to Main Menu", "back_main", style="primary")]
+    ]
+
+def email_menu_keyboard(user_id):
+    lang = get_user_lang(user_id) or "fa"
+    kb = []
+    if lang == "fa":
+        kb.append([
+            Button.inline("➕ افزودن SMTP", "em_smtp_add", style="primary"),
+            Button.inline("📋 لیست SMTP", "em_smtp_list", style="primary")
+        ])
+        kb.append([
+            Button.inline("🟢 فعال‌سازی ارسال‌کننده", "em_activate", style="primary"),
+            Button.inline("📧 ارسال تکی", "em_single_send", style="primary")
+        ])
+        kb.append([
+            Button.inline("📨 ارسال گروهی", "em_bulk_send", style="primary"),
+            Button.inline("👥 لیست گیرنده‌ها", "em_recips", style="primary")
+        ])
+        kb.append([
+            Button.inline("➕ افزودن گیرنده", "em_add_recip", style="primary"),
+            Button.inline("🗑 پاک‌کردن گیرنده‌ها", "em_clear_recip", style="primary")
+        ])
+        kb.append([
+            Button.inline("📊 آمار زنده", "em_stats", style="primary"),
+            Button.inline("دریافت نمایندگی", "em_agency", style="primary")
+        ])
+        kb.append([Button.inline("🔙 بازگشت به منوی اصلی", "back_main", style="primary")])
+    else:
+        kb.append([
+            Button.inline("➕ ADD SMTP", "em_smtp_add", style="primary"),
+            Button.inline("📋 SMTP LIST", "em_smtp_list", style="primary")
+        ])
+        kb.append([
+            Button.inline("🟢 ACTIVATE SENDER", "em_activate", style="primary"),
+            Button.inline("📧 SEND SINGLE", "em_single_send", style="primary")
+        ])
+        kb.append([
+            Button.inline("📨 BULK SEND", "em_bulk_send", style="primary"),
+            Button.inline("👥 RECIPIENTS LIST", "em_recips", style="primary")
+        ])
+        kb.append([
+            Button.inline("➕ ADD RECIPIENT", "em_add_recip", style="primary"),
+            Button.inline("🗑 CLEAR RECIPIENTS", "em_clear_recip", style="primary")
+        ])
+        kb.append([
+            Button.inline("📊 LIVE STATS", "em_stats", style="primary"),
+            Button.inline("AGENCY", "em_agency", style="primary")
+        ])
+        kb.append([Button.inline("🔙 BACK TO MAIN MENU", "back_main", style="primary")])
+    return kb
+
+def force_channel_keyboard(user_id):
+    lang = get_user_lang(user_id) or "fa"
+    return [
+        [
+            Button.inline("➕ افزودن کانال" if lang == "fa" else "➕ ADD CHANNEL", "em_fc_add", style="primary"),
+            Button.inline("➖ حذف کانال" if lang == "fa" else "➖ REMOVE CHANNEL", "em_fc_remove", style="primary")
+        ],
+        [
+            Button.inline("📋 لیست کانال‌ها" if lang == "fa" else "📋 CHANNEL LIST", "em_fc_list", style="primary"),
+            Button.inline("🔙 بازگشت" if lang == "fa" else "🔙 BACK", "em_back", style="primary")
+        ]
+    ]
+
+def telegram_menu_keyboard(user_id):
+    lang = get_user_lang(user_id) or "fa"
+    kb = []
+    kb.append([
+        Button.inline("🚫 ریپورت کانال/گروه" if lang == "fa" else "🚫 REPORT CHANNEL/GROUP", "tg_report", style="primary"),
+        Button.inline("📝 ریپورت پست" if lang == "fa" else "📝 REPORT POST", "tg_report_post", style="primary")
+    ])
+    kb.append([
+        Button.inline("👤 ریپورت پروفایل" if lang == "fa" else "👤 REPORT PROFILE", "tg_report_profile", style="primary"),
+        Button.inline("🤖 ریپورت ربات" if lang == "fa" else "🤖 REPORT BOT", "tg_report_bot", style="primary")
+    ])
+    kb.append([
+        Button.inline("👤 ریپورت اکانت" if lang == "fa" else "👤 REPORT ACCOUNT", "tg_report_account", style="primary"),
+        Button.inline("📋 ریپورت دستی" if lang == "fa" else "📋 MANUAL REPORT", "tg_manual_report", style="primary")
+    ])
+    kb.append([
+        Button.inline("➕ افزودن اکانت" if lang == "fa" else "➕ ADD ACCOUNT", "tg_add_acc", style="primary"),
+        Button.inline("📋 لیست اکانت‌ها" if lang == "fa" else "📋 LIST ACCOUNTS", "tg_list_all", style="primary")
+    ])
+    kb.append([
+        Button.inline("🗑 حذف اکانت" if lang == "fa" else "🗑 DELETE ACCOUNT", "tg_del_acc", style="primary"),
+        Button.inline("🔙 بازگشت به منوی اصلی" if lang == "fa" else "🔙 BACK TO MAIN MENU", "back_main", style="primary")
+    ])
+    return kb
+
+def insta_menu_keyboard(user_id):
+    lang = get_user_lang(user_id) or "fa"
+    fa = lang == "fa"
+    return [
+        [
+            Button.inline("📸 ریپورت پست" if fa else "📸 REPORT POST", "ig_report_post", style="primary"),
+            Button.inline("👤 ریپورت پروفایل" if fa else "👤 REPORT PROFILE", "ig_report_profile", style="primary")
+        ],
+        [
+            Button.inline("➕ افزودن اکانت" if fa else "➕ ADD ACCOUNT", "ig_add", style="primary"),
+            Button.inline("📋 لیست اکانت‌ها" if fa else "📋 LIST ACCOUNTS", "ig_list", style="primary")
+        ],
+        [
+            Button.inline("📥 ایمپورت از JSON" if fa else "📥 IMPORT JSON", "ig_import", style="primary"),
+            Button.inline("🗑 حذف اکانت" if fa else "🗑 DELETE ACCOUNT", "ig_del", style="primary")
+        ],
+        [Button.inline("🔙 بازگشت به منوی اصلی" if fa else "🔙 BACK TO MAIN MENU", "back_main", style="primary")]
+    ]
+
+def insta_reason_keyboard():
+    kb = []
+    row = []
+    for k in sorted(INSTA_REPORT_REASONS.keys(), key=lambda x: int(x)):
+        row.append(Button.inline(INSTA_REPORT_REASONS[k][0], "ig_reason_" + k, style="primary"))
+        if len(row) == 2:
+            kb.append(row)
+            row = []
+    if row:
+        kb.append(row)
+    kb.append([Button.inline("🔙 Back", "ig_back", style="primary")])
+    return kb
+
+def reason_keyboard():
+    buttons = []
+    row = []
+    for i in range(1, 11):
+        reason_name = REPORT_REASONS[str(i)][0]
+        row.append(Button.inline(reason_name, "tg_reason_" + str(i), style="primary"))
+        if len(row) == 2:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+    buttons.append([Button.inline("🔙 Back", "tg_back", style="primary")])
+    return buttons
+
+def join_question_keyboard(lang):
+    return [
+        [
+            Button.inline("✅ جوین شوند" if lang == "fa" else "✅ JOIN", "join_yes", style="primary"),
+            Button.inline("❌ جوین نشوند" if lang == "fa" else "❌ NO JOIN", "join_no", style="primary")
+        ]
+    ]
+
+def cancel_keyboard(lang):
+    return [[Button.inline("🛑 لغو عملیات" if lang == "fa" else "🛑 CANCEL OPERATION", "cancel_operation", style="danger")]]
+
+def group_cancel_keyboard():
+    return [[Button.inline("🛑 لغو عملیات", "group_cancel_operation", style="danger")]]
+
+def admin_duration_keyboard(lang):
+    return [
+        [
+            Button.inline("1 ساعت" if lang == "fa" else "1 hour", "adm_1h", style="primary"),
+            Button.inline("1 روز" if lang == "fa" else "1 day", "adm_1d", style="primary")
+        ],
+        [
+            Button.inline("1 هفته" if lang == "fa" else "1 week", "adm_1w", style="primary"),
+            Button.inline("1 ماه" if lang == "fa" else "1 month", "adm_1m", style="primary")
+        ],
+        [
+            Button.inline("3 ماه" if lang == "fa" else "3 months", "adm_3m", style="primary"),
+            Button.inline("6 ماه" if lang == "fa" else "6 months", "adm_6m", style="primary")
+        ],
+        [
+            Button.inline("1 سال" if lang == "fa" else "1 year", "adm_1y", style="primary"),
+            Button.inline("🔙 برگشت" if lang == "fa" else "🔙 Back", "owner_panel", style="primary")
+        ]
+    ]
+
+def extend_duration_keyboard(lang):
+    return [
+        [
+            Button.inline("+1 ساعت" if lang == "fa" else "+1 hour", "ext_1h", style="primary"),
+            Button.inline("+1 روز" if lang == "fa" else "+1 day", "ext_1d", style="primary")
+        ],
+        [
+            Button.inline("+1 هفته" if lang == "fa" else "+1 week", "ext_1w", style="primary"),
+            Button.inline("+1 ماه" if lang == "fa" else "+1 month", "ext_1m", style="primary")
+        ],
+        [
+            Button.inline("+3 ماه" if lang == "fa" else "+3 months", "ext_3m", style="primary"),
+            Button.inline("+6 ماه" if lang == "fa" else "+6 months", "ext_6m", style="primary")
+        ],
+        [
+            Button.inline("+1 سال" if lang == "fa" else "+1 year", "ext_1y", style="primary"),
+            Button.inline("🔙 برگشت" if lang == "fa" else "🔙 Back", "owner_panel", style="primary")
+        ]
+    ]
+
+def session_sharing_keyboard(user_id):
+    lang = get_user_lang(user_id) or "fa"
+    return [
+        [
+            Button.inline("➕ اشتراک‌گذاری سشن" if lang == "fa" else "➕ SHARE SESSION", "em_share_session", style="primary"),
+            Button.inline("➖ حذف اشتراک" if lang == "fa" else "➖ UNSHARE SESSION", "em_unshare_session", style="primary")
+        ],
+        [
+            Button.inline("📋 سشن‌های مشترک" if lang == "fa" else "📋 SHARED SESSIONS", "em_list_shared", style="primary"),
+            Button.inline("🔙 بازگشت" if lang == "fa" else "🔙 BACK", "back_main", style="primary")
+        ]
+    ]
+
+def result_details_keyboard(lang, op_id):
+    return [
+        [
+            Button.inline("✅ اکانت‌های موفق" if lang == "fa" else "✅ Successful", "res_ok_" + op_id, style="success"),
+            Button.inline("❌ اکانت‌های ناموفق" if lang == "fa" else "❌ Failed", "res_fail_" + op_id, style="danger")
+        ]
+    ]
+
+def support_menu_keyboard(lang):
+    return [
+        [Button.inline("✍️ ارسال پیام به پشتیبانی" if lang == "fa" else "✍️ Send Message to Support", "support_new", style="primary")],
+        [Button.inline("📋 تیکت‌های من" if lang == "fa" else "📋 My Tickets", "support_my", style="primary")],
+        [Button.inline("🔙 بازگشت" if lang == "fa" else "🔙 BACK", "back_main", style="primary")]
+    ]
+
+REPORT_OPERATIONS = {}
+
+def gen_op_id():
+    return str(random.randint(100000, 999999))
+
+async def send_report_to_group(bot, user_id, target, reason_name, total_success, total_fail, lang, op_id):
+    try:
+        text = (
+            "📊 **گزارش عملیات ریپورت**\n\n"
+            "👤 کاربر: `" + str(user_id) + "`\n"
+            "🎯 مقصد: `" + str(target) + "`\n"
+            "📝 دلیل: " + reason_name + "\n"
+            "✅ موفق: " + str(total_success) + "\n"
+            "❌ ناموفق: " + str(total_fail)
+        )
+        sent = await bot.send_message(REPORT_GROUP_ID, text, buttons=group_cancel_keyboard())
+        data_db = load_data()
+        data_db.setdefault("active_report_group_msg", {})[str(sent.id)] = {
+            "user_id": user_id,
+            "op_id": op_id
+        }
+        save_data(data_db)
+        return sent.id
+    except Exception as e:
+        logger.error("send_report_to_group error: " + str(e))
+        return None
+
+async def update_report_group_msg(bot, msg_id, user_id, target, reason_name, total_success, total_fail):
+    try:
+        text = (
+            "📊 **گزارش عملیات ریپورت**\n\n"
+            "👤 کاربر: `" + str(user_id) + "`\n"
+            "🎯 مقصد: `" + str(target) + "`\n"
+            "📝 دلیل: " + reason_name + "\n"
+            "✅ موفق: " + str(total_success) + "\n"
+            "❌ ناموفق: " + str(total_fail)
+        )
+        await bot.edit_message(REPORT_GROUP_ID, msg_id, text, buttons=group_cancel_keyboard())
+    except Exception as e:
+        logger.error("update_report_group_msg error: " + str(e))
+
+# =============== HANDLERS ===============
+
+async def start_handler(event):
+    user_id = event.sender_id
+    if is_blocked(user_id):
+        await event.reply("🚫 شما بلاک هستید" if get_user_lang(user_id) == "fa" else "🚫 You are blocked")
+        return
+
+    data = load_data()
+    # اصلاح باگ: جلوگیری از ذخیره تکراری کاربر
+    if user_id not in data["users"]:
+        data["users"].append(user_id)
+        save_data(data)
+
+    lang = get_user_lang(user_id)
+    if lang is None:
+        buttons = [
+            [Button.inline("فارسی", "lang_fa", style="primary"), Button.inline("English", "lang_en", style="primary")]
+        ]
+        await event.reply("🌍 Please choose your language:\nلطفاً زبان خود را انتخاب کنید:", buttons=buttons)
+        return
+
+    if not (is_owner(user_id) or is_admin(user_id)):
+        await event.reply(
+            "⛔ شما مجاز به استفاده از این ربات نیستید. لطفاً با پشتیبانی تماس بگیرید." if lang == "fa" else "⛔ You are not authorized to use this bot. Please contact support."
+        )
+        return
+
+    await event.reply(
+        "✅ به ربات Report gram خوش امدید" if lang == "fa" else "✅ Welcome to SHIKH REPORTER Bot",
+        buttons=main_menu_keyboard(user_id)
     )
 
+async def callback_handler(event):
+    data_str = event.data.decode('utf-8')
+    user_id = event.sender_id
+    lang = get_user_lang(user_id) or "fa"
 
-async def delete_last_broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not dm.is_owner(update.effective_user.id):
+    if data_str in ["noop", "none"]:
+        await event.answer()
         return
-    history = dm.get_broadcast_history()
-    if not history:
-        await update.message.reply_text("📭 خالیه.")
+
+    if data_str.startswith("sup_"):
         return
-    last = history[-1]
-    deleted = 0
-    for sm in last.get("sent_messages", []):
-        try:
-            await context.bot.delete_message(sm["chat_id"], sm["message_id"])
-            deleted += 1
-        except Exception:
-            pass
-    history.pop()
-    dm.data["broadcast_history"] = history
-    dm.save_data()
-    await update.message.reply_text(f"✅ از {deleted} حذف شد.")
 
-
-# =========================================================
-#                     Callback Router
-# =========================================================
-
-async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    data = query.data
-    logger.info(f"CALLBACK: {data}")
-
-    try:
-        if not data:
-            await query.answer("❌")
+    if data_str == "group_cancel_operation":
+        msg_id = event.message_id
+        data_db = load_data()
+        info = data_db.get("active_report_group_msg", {}).get(str(msg_id))
+        if not info:
+            await event.answer("❌ عملیاتی برای این گزارش یافت نشد", alert=True)
             return
+        if not is_owner(user_id):
+            await event.answer("⛔ فقط مالک می‌تواند لغو کند", alert=True)
+            return
+        target_uid = info.get("user_id")
+        if target_uid:
+            ACTIVE_OPERATIONS[target_uid] = False
+            try:
+                await event.client.send_message(
+                    target_uid,
+                    "🛑 **عملیات شما توسط مالک لغو شد**\n\n"
+                    "ادمین گرامی، عملیات ریپورت شما به دستور مالک متوقف شد."
+                )
+            except:
+                pass
+        await event.answer("🛑 عملیات لغو شد", alert=True)
+        try:
+            await event.edit(event.message.text + "\n\n🛑 **لغو شده توسط مالک**", buttons=None)
+        except:
+            pass
+        return
 
-        if data == "check_join":
-            await check_join_callback(update, context)
-        elif data == "back_menu":
-            await main_menu(query, context)
-        elif data == "admin_back":
-            await admin_panel(query, context)
-        elif data == "manage_products":
-            await manage_products(query, context)
-        elif data == "admin_topup":
-            await show_topup_requests(query, context)
-        elif data == "products_back":
-            await show_products(query, context)
-        elif data == "show_cart":
-            await show_cart(query, context)
-        elif data == "clearcart":
-            await clear_cart(query, context)
-        elif data == "checkout":
-            await checkout(query, context)
-        elif data == "pay_wallet":
-            await pay_wallet(query, context)
-        elif data == "request_topup":
-            await request_topup_start(query, context)
-        elif data == "apply_coupon":
-            await apply_coupon_prompt(query, context)
-
-        elif data == "test_menu":
-            await test_free_menu(query, context)
-        elif data == "test_android":
-            await test_give_config(query, context, "android")
-        elif data == "test_ios":
-            await test_give_config(query, context, "ios")
-        elif data == "test_windows":
-            await test_give_config(query, context, "windows")
-
-        elif data == "test_manage":
-            await test_manage_menu(query, context)
-        elif data.startswith("testm_"):
-            platform = data[6:]
-            await test_manage_platform(query, context, platform)
-        elif data.startswith("testadd_"):
-            platform = data[8:]
-            await test_add_prompt(query, context, platform)
-        elif data.startswith("testdelok_"):
-            parts = data.split("_")
-            platform = parts[1]
-            idx = int(parts[2])
-            await test_del_execute(query, context, platform, idx)
-        elif data.startswith("testdel_"):
-            platform = data[8:]
-            await test_del_menu(query, context, platform)
-        elif data.startswith("testclr_"):
-            platform = data[8:]
-            await test_clear_execute(query, context, platform)
-
-        elif data == "fj_toggle":
-            await fj_toggle(query, context)
-        elif data == "fj_channel":
-            await fj_channel_prompt(query, context)
-        elif data == "fj_group":
-            await fj_group_prompt(query, context)
-        elif data == "fj_message":
-            await fj_message_prompt(query, context)
-
-        elif data == "add_coupon":
-            await add_coupon_prompt(query, context)
-        elif data == "del_coupon":
-            await del_coupon_prompt(query, context)
-        elif data == "set_ref_bonus":
-            await set_ref_bonus_prompt(query, context)
-        elif data == "toggle_ref":
-            await toggle_ref(query, context)
-
-        elif data == "card_menu":
-            await cards_menu(query, context)
-        elif data == "card_add":
-            await add_card_prompt(query, context)
-        elif data == "card_del_menu":
-            await del_card_menu(query, context)
-        elif data == "card_activate_menu":
-            await activate_card_menu(query, context)
-        elif data.startswith("card_del_"):
-            await del_card_execute(query, context, int(data.split("_")[2]))
-        elif data.startswith("card_act_"):
-            await activate_card_execute(query, context, int(data.split("_")[2]))
-
-        elif data == "app_menu":
-            await apps_menu(query, context)
-        elif data == "app_add":
-            await add_app_prompt(query, context)
-        elif data == "app_del_menu":
-            await del_app_menu(query, context)
-        elif data == "app_text":
-            await app_text_prompt(query, context)
-        elif data.startswith("app_del_"):
-            await del_app_execute(query, context, int(data.split("_")[2]))
-
-        elif data.startswith("prod_"):
-            await product_details(query, context, int(data.split("_")[1]))
-        elif data.startswith("cartadd_"):
-            await add_to_cart_cb(query, context, int(data.split("_")[1]))
-        elif data.startswith("cartdel_"):
-            await remove_cart_item(query, context, int(data.split("_")[1]))
-        elif data.startswith("editp_"):
-            await edit_product_prompt(query, context, int(data.split("_")[1]))
-        elif data.startswith("editinfo_"):
-            await edit_product_info_prompt(query, context, int(data.split("_")[1]))
-        elif data.startswith("addcfg_"):
-            await add_config_prompt(query, context, int(data.split("_")[1]))
-        elif data.startswith("delp_"):
-            await delete_product_confirm(query, context, int(data.split("_")[1]))
-        elif data.startswith("confirmdel_"):
-            await confirm_delete_product(query, context, int(data.split("_")[1]))
-
-        elif data.startswith("orddet_"):
-            await view_order_detail(query, context, data[7:])
-        elif data.startswith("appr_"):
-            await approve_order_prompt(query, context, data[5:])
-        elif data.startswith("autocfg_"):
-            await send_config_auto(query, context, data[8:])
-        elif data.startswith("manualcfg_"):
-            await send_config_manual(query, context, data[10:])
-        elif data.startswith("rej_"):
-            await reject_order(query, context, data[4:])
-        elif data.startswith("vcfg_"):
-            await view_config(query, context, data[5:])
-        elif data == "ord_waiting":
-            await show_orders_by_status(query, context, ['waiting_admin'])
-        elif data == "ord_completed":
-            await show_orders_by_status(query, context, ['completed'])
-        elif data == "ord_rejected":
-            await show_orders_by_status(query, context, ['rejected'])
-        elif data.startswith("clrord_"):
-            await clear_orders(query, context, data[7:])
-
-        elif data.startswith("topdet_"):
-            await view_topup_detail(query, context, data[7:])
-        elif data.startswith("apprtop_"):
-            await approve_topup(query, context, data[7:])
-        elif data.startswith("rejtop_"):
-            await reject_topup(query, context, data[7:])
-        elif data == "clrtop":
-            await clear_topups(query, context)
-
-        elif data == "owners_menu":
-            await owners_management_menu(query, context)
-        elif data == "owner_add":
-            await owner_add_prompt(query, context)
-        elif data == "owner_del_menu":
-            await owner_remove_menu(query, context)
-        elif data.startswith("owner_delok_"):
-            await owner_delete_execute(query, context, data[12:])
-        elif data.startswith("owner_del_"):
-            await owner_delete_confirm(query, context, data[10:])
-
-        elif data == "admins_menu":
-            await admins_management_menu(query, context)
-        elif data == "admin_add":
-            await admin_add_prompt(query, context)
-        elif data == "admin_del_menu":
-            await admin_remove_menu(query, context)
-        elif data.startswith("admin_delok_"):
-            await admin_delete_execute(query, context, data[12:])
-        elif data.startswith("admin_del_"):
-            await admin_delete_confirm(query, context, data[10:])
-
+    if data_str.startswith("res_ok_") or data_str.startswith("res_fail_"):
+        op_id = data_str.split("_")[-1]
+        op = REPORT_OPERATIONS.get(op_id)
+        if not op:
+            await event.answer("❌ اطلاعات یافت نشد", alert=True)
+            return
+        if not is_owner(user_id) and op.get("user_id") != user_id:
+            await event.answer("⛔ دسترسی غیرمجاز", alert=True)
+            return
+        if data_str.startswith("res_ok_"):
+            accs = op.get("success_accounts", [])
+            title = "✅ اکانت‌های موفق"
         else:
-            await query.answer("❌ نامعتبر", show_alert=True)
-
-    except Exception as e:
-        logger.error(f"Callback error: {e}", exc_info=True)
-        try:
-            await query.answer("❌ خطا", show_alert=True)
-        except Exception:
-            pass
-
-
-# =========================================================
-#                     Admin Text Handler
-# =========================================================
-
-async def admin_text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    text = update.message.text
-    uid = str(update.effective_user.id)
-    if not dm.is_admin(uid):
-        return False
-
-    if text == "⚙️ پنل مدیریت":
-        await admin_panel(update, context)
-    elif text == "🔙 بازگشت":
-        await main_menu(update, context)
-    elif text == "📋 سفارش‌ها":
-        await show_orders_menu(update, context)
-    elif text == "➕ افزودن محصول":
-        await add_product_prompt(update, context)
-    elif text == "📦 مدیریت محصولات":
-        await manage_products(update, context)
-    elif text == "📈 افزایش موجودی":
-        await increase_stock_prompt(update, context)
-    elif text == "📉 کسر موجودی":
-        await decrease_stock_prompt(update, context)
-    elif text == "📊 آمار ربات":
-        await admin_stats(update, context)
-    elif text == "📈 آمار فروش":
-        await show_daily_sales(update, context)
-    elif text == "👥 آمار کاربران":
-        await show_users_list(update, context)
-    elif text == "🔍 جستجوی کاربر":
-        await search_user_prompt(update, context)
-    elif text == "💰 درخواست شارژ":
-        await show_topup_requests(update, context)
-    elif text == "💰 کیف پول کاربر":
-        await wallet_admin_prompt(update, context)
-    elif text == "👤 بررسی کاربر":
-        await user_check_prompt(update, context)
-    elif text == "🚫 مسدود/آزاد":
-        await ban_prompt(update, context)
-    elif text == "🎟️ کد تخفیف":
-        await coupon_menu(update, context)
-    elif text == "🎁 تنظیمات رفرال":
-        await ref_settings_menu(update, context)
-    elif text == "💳 مدیریت کارت‌ها":
-        await cards_menu(update, context)
-    elif text == "📱 مدیریت برنامه‌ها":
-        await apps_menu(update, context)
-    elif text == "📝 پیام خوش‌آمد":
-        await welcome_msg_prompt(update, context)
-    elif text == "🛒 باز/بستن فروشگاه":
-        await toggle_shop(update, context)
-    elif text == "🧪 مدیریت تست‌ها":
-        await test_manage_menu(update, context)
-    elif text == "🔒 عضویت اجباری" and dm.is_owner(uid):
-        await force_join_menu(update, context)
-    elif text == "🛠 پشتیبانی" and dm.is_owner(uid):
-        await set_support_prompt(update, context)
-    elif text == "📝 راهنمای کاربر" and dm.is_owner(uid):
-        await help_text_prompt(update, context)
-    elif text == "👑 مدیریت مالکین" and dm.is_owner(uid):
-        await owners_management_menu(update, context)
-    elif text == "🛡 مدیریت ادمین‌ها" and dm.is_owner(uid):
-        await admins_management_menu(update, context)
-    elif text == "📜 لاگ تغییرات" and dm.is_owner(uid):
-        await show_admin_logs(update, context)
-    elif text == "✉️ پیام به کاربر" and dm.is_owner(uid):
-        await dm_user_prompt(update, context)
-    elif text == "📢 پیام همگانی" and dm.is_owner(uid):
-        await broadcast_prompt(update, context)
-    elif text == "🗑️ حذف آخرین پیام" and dm.is_owner(uid):
-        await delete_last_broadcast(update, context)
-    elif text == "💰 افزایش همگانی" and dm.is_owner(uid):
-        await increase_all_prompt(update, context)
-    elif text == "💸 کسر همگانی" and dm.is_owner(uid):
-        await decrease_all_prompt(update, context)
-    else:
-        return False
-    return True
-
-
-# =========================================================
-#                     Message Handler
-# =========================================================
-
-async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    uid = str(update.effective_user.id)
-    if dm.is_banned(uid) and not dm.is_admin(uid):
-        await update.message.reply_text("🚫 مسدود هستی.")
+            accs = op.get("fail_accounts", [])
+            title = "❌ اکانت‌های ناموفق"
+        if not accs:
+            txt = title + "\n\n(خالی)"
+        else:
+            txt = title + " (" + str(len(accs)) + ")\n\n" + "\n".join("• " + a for a in accs[:100])
+        await event.answer(txt[:200], alert=True)
         return
 
-    # 🔒 بررسی عضویت اجباری (به‌جز ادمین‌ها و مالکین)
-    if dm.is_force_join_active() and not dm.is_admin(uid):
-        ok, _ = await check_membership(context.bot, uid)
-        if not ok:
-            await send_force_join_message(update.message, context.bot, uid)
+    if data_str == "support_menu":
+        await event.edit(
+            "🎧 **پشتیبانی**\n\n"
+            "هر سوال یا مشکلی دارید، همین‌جا بپرسید. پیام شما مستقیم برای مالک ارسال می‌شود.",
+            buttons=support_menu_keyboard(lang)
+        )
+        return
+
+    if data_str == "support_new":
+        USER_STATE[user_id] = {"section": "support", "step": "waiting_message"}
+        await event.edit(
+            "🎧 پیام خود را بنویسید و ارسال کنید:",
+            buttons=[[Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "support_menu", style="primary")]]
+        )
+        return
+
+    if data_str == "support_my":
+        data_db = load_data()
+        tickets = data_db.get("support_tickets", {})
+        my = tickets.get(str(user_id), [])
+        if not my:
+            await event.edit(
+                "📭 تیکتی ندارید" if lang == "fa" else "📭 No tickets",
+                buttons=[[Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "support_menu", style="primary")]]
+            )
+            return
+        text = "📋 تیکت‌های شما:\n\n"
+        for i, t in enumerate(my[-10:], 1):
+            text += str(i) + ") " + t.get("msg", "")[:80] + "\nوضعیت: " + t.get("status", "pending") + "\n\n"
+        await event.edit(text, buttons=[[Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "support_menu", style="primary")]])
+        return
+
+    if data_str == "owner_tickets":
+        if not is_owner(user_id):
+            await event.answer("⛔ Unauthorized", alert=True)
+            return
+        data_db = load_data()
+        tickets = data_db.get("support_tickets", {})
+        all_t = []
+        for uid, tlist in tickets.items():
+            for t in tlist:
+                all_t.append((uid, t))
+        if not all_t:
+            await event.edit("📭 تیکتی وجود ندارد", buttons=[[Button.inline("🔙 بازگشت", "owner_panel", style="primary")]])
+            return
+        text = "🎫 تیکت‌های پشتیبانی:\n\n"
+        for i, (uid, t) in enumerate(all_t[-15:], 1):
+            text += str(i) + ") از `" + uid + "`:\n" + t.get("msg", "")[:100] + "\n---\n"
+        await event.edit(text, buttons=[[Button.inline("🔙 بازگشت", "owner_panel", style="primary")]])
+        return
+
+    if data_str == "owner_stats":
+        if not is_owner(user_id):
+            await event.answer("⛔ Unauthorized", alert=True)
+            return
+        data_db = load_data()
+        # اصلاح آمار: تعداد یکتای کاربران
+        unique_users = len(set(normalize_users(data_db.get("users", []))))
+        unique_admins = len(data_db.get("admins", {}))
+        total_blocked = len(set(data_db.get("blocked", [])))
+        total_reports = data_db.get("total_reports", 0)
+        total_sessions = len(get_all_sessions())
+        total_owners = len(OWNER_IDS)
+        txt = (
+            "📊 **آمار کلی ربات**\n\n"
+            "👥 کل کاربران: " + str(unique_users) + "\n"
+            "📋 کل ادمین‌ها: " + str(unique_admins) + "\n"
+            "👑 کل مالکین: " + str(total_owners) + "\n"
+            "🚫 کاربران بلاک‌شده: " + str(total_blocked) + "\n"
+            "📱 کل سشن‌ها: " + str(total_sessions) + "\n"
+            "📸 اکانت‌های اینستاگرام: " + str(len(load_insta_accounts())) + "\n"
+            "✅ کل ریپورت‌های موفق: " + str(total_reports)
+        )
+        await event.edit(txt, buttons=[[Button.inline("🔙 بازگشت", "owner_panel", style="primary")]])
+        return
+
+    if data_str == "owner_blocked_list":
+        if not is_owner(user_id):
+            await event.answer("⛔ Unauthorized", alert=True)
+            return
+        data_db = load_data()
+        blocked = data_db.get("blocked", [])
+        if not blocked:
+            await event.edit("📭 کاربر بلاک‌شده‌ای وجود ندارد",
+                            buttons=[[Button.inline("🔙 بازگشت", "owner_panel", style="primary")]])
+            return
+        text = "⚠️ کاربران بلاک‌شده:\n\n"
+        for i, uid in enumerate(blocked[:30], 1):
+            text += str(i) + ". `" + str(uid) + "`\n"
+        await event.edit(text, buttons=[[Button.inline("🔙 بازگشت", "owner_panel", style="primary")]])
+        return
+
+    if data_str == "owner_remove_admin":
+        if not is_owner(user_id):
+            await event.answer("⛔ Unauthorized", alert=True)
+            return
+        data_db = load_data()
+        admins = data_db.get("admins", {})
+        if not admins:
+            await event.answer("❌ ادمینی وجود ندارد", alert=True)
+            return
+        kb = []
+        for uid in list(admins.keys())[:30]:
+            kb.append([Button.inline("🗑 حذف ادمین `" + uid + "`", "owner_deladm_" + uid, style="danger")])
+        kb.append([Button.inline("🔙 بازگشت", "owner_panel", style="primary")])
+        await event.edit("🗑 انتخاب ادمین برای حذف:", buttons=kb)
+        return
+
+    if data_str.startswith("owner_deladm_"):
+        if not is_owner(user_id):
+            await event.answer("⛔ Unauthorized", alert=True)
+            return
+        target_uid = data_str.replace("owner_deladm_", "")
+        data_db = load_data()
+        if target_uid in data_db.get("admins", {}):
+            del data_db["admins"][target_uid]
+            save_data(data_db)
+            await event.answer("✅ ادمین حذف شد", alert=True)
+            try:
+                await event.client.send_message(int(target_uid), "⛔ دسترسی ادمین شما توسط مالک لغو شد.")
+            except:
+                pass
+        else:
+            await event.answer("❌ یافت نشد", alert=True)
+        await event.edit("🗑 ادمین حذف شد.",
+                        buttons=[[Button.inline("🔙 بازگشت به پنل مالک", "owner_panel", style="primary")]])
+        return
+
+    if data_str == "owner_extend_admin":
+        if not is_owner(user_id):
+            await event.answer("⛔ Unauthorized", alert=True)
+            return
+        USER_STATE[user_id] = {"action": "extend_admin", "step": "waiting_user_id"}
+        await event.edit("🆔 آیدی عددی ادمین را برای تمدید وارد کنید:")
+        return
+
+    if data_str.startswith("ext_"):
+        state = USER_STATE.get(user_id, {})
+        if state.get("action") != "extend_admin" or state.get("step") != "waiting_duration":
+            await event.answer("⏳ لطفاً ابتدا آیدی را وارد کنید", alert=True)
+            return
+        target_user = state.get("target_user")
+        if not target_user:
+            await event.answer("❌ خطا", alert=True)
+            return
+        duration_map = {
+            "ext_1h": timedelta(hours=1), "ext_1d": timedelta(days=1),
+            "ext_1w": timedelta(weeks=1), "ext_1m": timedelta(days=30),
+            "ext_3m": timedelta(days=90), "ext_6m": timedelta(days=180),
+            "ext_1y": timedelta(days=365)
+        }
+        duration = duration_map.get(data_str)
+        if not duration:
+            await event.answer("❌ مدت نامعتبر", alert=True)
+            return
+        data_db = load_data()
+        admins = data_db.get("admins", {})
+        if str(target_user) not in admins:
+            await event.answer("❌ ادمین یافت نشد", alert=True)
+            USER_STATE.pop(user_id, None)
+            return
+        tehran = pytz.timezone('Asia/Tehran')
+        now = datetime.now(tehran)
+        cur_expires = admins[str(target_user)].get("expires")
+        if isinstance(cur_expires, str):
+            try:
+                cur_expires = datetime.fromisoformat(cur_expires)
+            except:
+                cur_expires = now
+        if cur_expires.tzinfo is None:
+            cur_expires = tehran.localize(cur_expires)
+        base = max(cur_expires, now)
+        new_expires = base + duration
+        admins[str(target_user)]["expires"] = new_expires
+        save_data(data_db)
+        await event.edit(
+            "✅ اشتراک ادمین `" + str(target_user) + "` تمدید شد\n"
+            "📅 انقضای جدید: " + new_expires.strftime('%Y-%m-%d %H:%M'),
+            buttons=[[Button.inline("🔙 بازگشت به پنل مالک", "owner_panel", style="primary")]]
+        )
+        try:
+            await event.client.send_message(
+                target_user,
+                "🎉 اشتراک ادمین شما تمدید شد!\n📅 انقضای جدید: " + new_expires.strftime('%Y-%m-%d %H:%M')
+            )
+        except:
+            pass
+        USER_STATE.pop(user_id, None)
+        return
+
+    if data_str == "owner_backup":
+        if not is_owner(user_id):
+            await event.answer("⛔ Unauthorized", alert=True)
+            return
+        try:
+            if os.path.exists(DATA_FILE):
+                await event.client.send_file(user_id, DATA_FILE, caption="💾 بکاپ دیتا")
+                await event.answer("✅ بکاپ ارسال شد", alert=True)
+        except Exception as e:
+            await event.answer("❌ خطا: " + str(e)[:100], alert=True)
+        return
+
+    if data_str == "owner_reset_reports":
+        if not is_owner(user_id):
+            await event.answer("⛔ Unauthorized", alert=True)
+            return
+        data_db = load_data()
+        data_db["total_reports"] = 0
+        data_db["send_today"] = 0
+        data_db["send_week"] = 0
+        save_data(data_db)
+        await event.answer("✅ ریپورت‌ها ریست شد", alert=True)
+        await event.edit("✅ آمار ریپورت‌ها صفر شد.",
+                        buttons=[[Button.inline("🔙 بازگشت به پنل مالک", "owner_panel", style="primary")]])
+        return
+
+    if data_str == "add_owner":
+        if not is_owner(user_id):
+            await event.answer("⛔ Unauthorized", alert=True)
+            return
+        USER_STATE[user_id] = {"action": "add_owner", "step": "waiting_user_id"}
+        await event.edit("👑 آیدی عددی مالک جدید را وارد کنید:")
+        return
+
+    if data_str == "list_owners":
+        if not is_owner(user_id):
+            await event.answer("⛔ Unauthorized", alert=True)
+            return
+        txt = "👑 **لیست مالکین:**\n\n"
+        for oid in OWNER_IDS:
+            txt += "• `" + str(oid) + "`\n"
+        await event.edit(txt, buttons=[[Button.inline("🔙 بازگشت", "owner_panel", style="primary")]])
+        return
+
+    if data_str == "list_admins":
+        if not is_owner(user_id):
+            await event.answer("⛔ Unauthorized", alert=True)
+            return
+        data_db = load_data()
+        admins = data_db.get("admins", {})
+        if not admins:
+            await event.edit("📭 ادمینی وجود ندارد", buttons=[[Button.inline("🔙 بازگشت", "owner_panel", style="primary")]])
+            return
+        tehran = pytz.timezone('Asia/Tehran')
+        now = datetime.now(tehran)
+        txt = "📋 **لیست ادمین‌ها:**\n\n"
+        for uid, info in admins.items():
+            exp = info.get("expires")
+            act = info.get("activated")
+            if isinstance(exp, str):
+                try:
+                    exp = datetime.fromisoformat(exp)
+                except:
+                    exp = None
+            if exp is not None and exp.tzinfo is None:
+                exp = tehran.localize(exp)
+            status = "🟢 فعال" if exp and exp > now else "🔴 منقضی"
+            exp_str = exp.strftime('%Y-%m-%d %H:%M') if exp else "نامشخص"
+            act_str = act.strftime('%Y-%m-%d %H:%M') if isinstance(act, datetime) else "نامشخص"
+            txt += "• `" + uid + "`\n  وضعیت: " + status + "\n  فعال‌سازی: " + act_str + "\n  انقضا: " + exp_str + "\n\n"
+        await event.edit(txt, buttons=[[Button.inline("🔙 بازگشت", "owner_panel", style="primary")]])
+        return
+
+    if data_str in ["lang_fa", "lang_en"]:
+        lang_code = "fa" if data_str == "lang_fa" else "en"
+        set_user_lang(user_id, lang_code)
+        lang = lang_code
+        if not (is_owner(user_id) or is_admin(user_id)):
+            await event.edit("⛔ شما مجاز به استفاده از این ربات نیستید." if lang == "fa" else "⛔ Unauthorized")
+            return
+        await event.edit("✅ زبان ذخیره شد" if lang == "fa" else "✅ Language saved",
+                        buttons=main_menu_keyboard(user_id))
+        return
+
+    if not (is_owner(user_id) or is_admin(user_id)):
+        await event.answer("⛔ دسترسی غیرمجاز" if lang == "fa" else "⛔ Unauthorized", alert=True)
+        return
+
+    if data_str == "change_lang":
+        buttons = [[Button.inline("فارسی", "lang_fa", style="primary"), Button.inline("English", "lang_en", style="primary")]]
+        await event.edit("🌍 انتخاب زبان / Choose language:", buttons=buttons)
+        return
+
+    if data_str == "menu_email":
+        await event.edit("📧 **ایمیل ریپورتر**" if lang == "fa" else "📧 **Email Reporter**",
+                        buttons=email_menu_keyboard(user_id))
+        return
+
+    if data_str == "menu_telegram":
+        if not can_telegram_reporter(user_id):
+            await event.answer("⛔ دسترسی غیرمجاز" if lang == "fa" else "⛔ Unauthorized access", alert=True)
+            return
+        await event.edit("🚫 **تلگرام ریپورتر**" if lang == "fa" else "🚫 **Telegram Reporter**",
+                        buttons=telegram_menu_keyboard(user_id))
+        return
+
+    if data_str == "menu_instagram":
+        if not INSTAGRAPI_OK:
+            await event.answer("instagrapi نصب نیست — pip install instagrapi", alert=True)
+            return
+        await event.edit("📸 **ریپورتر اینستاگرام**" if lang == "fa" else "📸 **Instagram Reporter**",
+                        buttons=insta_menu_keyboard(user_id))
+        return
+
+    if data_str == "back_main":
+        await event.edit("✅ منوی اصلی" if lang == "fa" else "✅ Main Menu", buttons=main_menu_keyboard(user_id))
+        return
+
+    if data_str == "owner_panel":
+        if not is_owner(user_id):
+            await event.answer("⛔ دسترسی غیرمجاز" if lang == "fa" else "⛔ Unauthorized", alert=True)
+            return
+        await event.edit("👑 پنل مالک" if lang == "fa" else "👑 Owner Panel", buttons=owner_panel_keyboard(user_id))
+        return
+
+    if data_str == "add_admin":
+        if not is_owner(user_id):
+            await event.answer("⛔ دسترسی غیرمجاز" if lang == "fa" else "⛔ Unauthorized", alert=True)
+            return
+        USER_STATE[user_id] = {"action": "add_admin", "step": "waiting_user_id"}
+        await event.edit("🆔 آیدی عددی کاربر را برای افزودن به ادمین‌ها وارد کنید" if lang == "fa" else "🆔 Enter user ID to add as admin")
+        return
+
+    if data_str == "cancel_operation":
+        if user_id in ACTIVE_OPERATIONS and ACTIVE_OPERATIONS[user_id]:
+            ACTIVE_OPERATIONS[user_id] = False
+            await event.answer("🛑 عملیات لغو شد" if lang == "fa" else "🛑 Operation cancelled", alert=True)
+            await event.edit("🛑 عملیات لغو شد" if lang == "fa" else "🛑 Operation cancelled",
+                            buttons=[[Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "back_main", style="primary")]])
+        else:
+            await event.answer("❌ عملیاتی در حال اجرا نیست" if lang == "fa" else "❌ No operation running", alert=True)
+        return
+
+    if data_str == "join_yes":
+        state = USER_STATE.get(user_id, {})
+        if state and state.get("step") == "join_question":
+            state["should_join"] = True
+            state["step"] = "select_reason"
+            await event.edit("📝 دلیل ریپورت را انتخاب کنید:", buttons=reason_keyboard())
+        return
+
+    if data_str == "join_no":
+        state = USER_STATE.get(user_id, {})
+        if state and state.get("step") == "join_question":
+            state["should_join"] = False
+            state["step"] = "select_reason"
+            await event.edit("📝 دلیل ریپورت را انتخاب کنید:", buttons=reason_keyboard())
+        return
+
+    if data_str.startswith("adm_"):
+        state = USER_STATE.get(user_id, {})
+        if state.get("action") != "add_admin" or state.get("step") != "waiting_duration":
+            await event.answer("⏳ لطفاً ابتدا آیدی کاربر را وارد کنید" if lang == "fa" else "⏳ Please enter user ID first", alert=True)
+            return
+        target_user = state.get("target_user")
+        if not target_user:
+            await event.answer("❌ خطا" if lang == "fa" else "❌ Error")
+            return
+        current_time = datetime.now(pytz.timezone('Asia/Tehran'))
+        duration_map = {
+            "adm_1h": timedelta(hours=1), "adm_1d": timedelta(days=1),
+            "adm_1w": timedelta(weeks=1), "adm_1m": timedelta(days=30),
+            "adm_3m": timedelta(days=90), "adm_6m": timedelta(days=180),
+            "adm_1y": timedelta(days=365)
+        }
+        duration = duration_map.get(data_str)
+        if not duration:
+            await event.answer("مدت نامعتبر" if lang == "fa" else "Invalid duration")
+            return
+        expires = current_time + duration
+        data_db = load_data()
+        data_db.setdefault("admins", {})[str(target_user)] = {"expires": expires, "activated": current_time}
+        data_db.setdefault("admin_data", {}).setdefault(str(target_user), {
+            "smtp": [], "active_senders": [], "recipients": []
+        })
+        save_data(data_db)
+        await event.edit(
+            "✅ ادمین برای کاربر " + str(target_user) + " با موفقیت افزوده شد\nتاریخ انقضا: " + expires.strftime('%Y-%m-%d %H:%M:%S')
+            if lang == "fa" else
+            "✅ Admin added for user " + str(target_user) + "\nExpires: " + expires.strftime('%Y-%m-%d %H:%M:%S'),
+            buttons=[[Button.inline("🔙 بازگشت به پنل مالک" if lang == "fa" else "🔙 BACK TO OWNER PANEL", "owner_panel", style="primary")]]
+        )
+        USER_STATE.pop(user_id, None)
+        try:
+            await event.client.send_message(
+                target_user,
+                "🎉 شما به عنوان ادمین ربات انتخاب شدید!\n\n⏰ انقضا: " + expires.strftime('%Y-%m-%d %H:%M:%S') + "\n\nبرای شروع /start را ارسال کنید."
+            )
+        except:
+            pass
+        return
+
+    if data_str.startswith("ig_"):
+        await instagram_callback(event, data_str, user_id, lang)
+        return
+
+    if data_str.startswith("em_"):
+        await email_callback(event, data_str, user_id, lang)
+        return
+
+    if data_str.startswith("tg_"):
+        await telegram_callback(event, data_str, user_id, lang)
+        return
+
+    await event.answer("Unknown")
+
+# =============== EMAIL CALLBACKS ===============
+
+async def email_callback(event, data, user_id, lang):
+    data_db = load_data()
+    admin_data = get_admin_data(user_id)
+
+    if data == "em_manage_sharing":
+        if not is_owner(user_id):
+            await event.answer("⛔ دسترسی غیرمجاز" if lang == "fa" else "⛔ Unauthorized", alert=True)
+            return
+        await event.edit("🔄 مدیریت اشتراک سشن‌ها" if lang == "fa" else "🔄 Manage Session Sharing",
+                        buttons=session_sharing_keyboard(user_id))
+        return
+
+    if data == "em_share_session":
+        if not is_owner(user_id):
+            await event.answer("⛔ دسترسی غیرمجاز" if lang == "fa" else "⛔ Unauthorized", alert=True)
+            return
+        all_sessions = get_all_sessions()
+        if not all_sessions:
+            await event.edit("❌ سشنی وجود ندارد" if lang == "fa" else "❌ No sessions available")
+            return
+        kb = []
+        for admin_id, filename in all_sessions[:20]:
+            phone = filename.replace('.session', '')
+            data_db = load_data()
+            shared = data_db.get("shared_sessions", [])
+            is_shared = any(s.get("admin_id") == admin_id and s.get("filename") == filename for s in shared if isinstance(s, dict))
+            status = "🟢" if is_shared else "⚪"
+            kb.append([Button.inline(status + " +" + phone + " (Admin " + admin_id + ")", "em_share_" + admin_id + "_" + phone, style="primary")])
+        kb.append([Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "em_manage_sharing", style="primary")])
+        await event.edit("🔄 انتخاب سشن برای اشتراک‌گذاری" if lang == "fa" else "🔄 Select session to share", buttons=kb)
+        return
+
+    if data.startswith("em_share_"):
+        if not is_owner(user_id):
+            await event.answer("⛔ دسترسی غیرمجاز" if lang == "fa" else "⛔ Unauthorized", alert=True)
+            return
+        parts = data[len("em_share_"):].split("_", 1)
+        if len(parts) != 2:
+            await event.answer("Error")
+            return
+        admin_id, phone = parts
+        filename = phone + ".session"
+        data_db = load_data()
+        shared = data_db.get("shared_sessions", [])
+        entry = {"admin_id": admin_id, "filename": filename}
+        if entry in shared:
+            shared.remove(entry)
+            await event.answer("✅ از اشتراک خارج شد" if lang == "fa" else "✅ Unshared", alert=True)
+        else:
+            shared.append(entry)
+            await event.answer("✅ به اشتراک گذاشته شد" if lang == "fa" else "✅ Shared", alert=True)
+        data_db["shared_sessions"] = shared
+        save_data(data_db)
+        clear_user_cache()
+        all_sessions = get_all_sessions()
+        kb = []
+        for a_id, fn in all_sessions[:20]:
+            ph = fn.replace('.session', '')
+            is_shared = any(s.get("admin_id") == a_id and s.get("filename") == fn for s in shared if isinstance(s, dict))
+            status = "🟢" if is_shared else "⚪"
+            kb.append([Button.inline(status + " +" + ph + " (Admin " + a_id + ")", "em_share_" + a_id + "_" + ph, style="primary")])
+        kb.append([Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "em_manage_sharing", style="primary")])
+        await event.edit("🔄 انتخاب سشن برای اشتراک‌گذاری" if lang == "fa" else "🔄 Select session to share", buttons=kb)
+        return
+
+    if data == "em_list_shared":
+        if not is_owner(user_id):
+            await event.answer("⛔ دسترسی غیرمجاز" if lang == "fa" else "⛔ Unauthorized", alert=True)
+            return
+        data_db = load_data()
+        shared = data_db.get("shared_sessions", [])
+        if not shared:
+            await event.edit("❌ سشن مشترکی وجود ندارد" if lang == "fa" else "❌ No shared sessions",
+                            buttons=[[Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "em_manage_sharing", style="primary")]])
+            return
+        text = "📋 سشن‌های مشترک:\n\n"
+        for s in shared:
+            if isinstance(s, dict):
+                text += "📱 +" + s.get('filename', '').replace('.session', '') + " (Admin " + s.get('admin_id', '') + ")\n"
+        await event.edit(text, buttons=[[Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "em_manage_sharing", style="primary")]])
+        return
+
+    if data == "em_unshare_session":
+        if not is_owner(user_id):
+            await event.answer("⛔ دسترسی غیرمجاز" if lang == "fa" else "⛔ Unauthorized", alert=True)
+            return
+        data_db = load_data()
+        shared = data_db.get("shared_sessions", [])
+        if not shared:
+            await event.edit("❌ سشن مشترکی وجود ندارد" if lang == "fa" else "❌ No shared sessions",
+                            buttons=[[Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "em_manage_sharing", style="primary")]])
+            return
+        kb = []
+        for s in shared:
+            if isinstance(s, dict):
+                admin_id = s.get("admin_id", "")
+                filename = s.get("filename", "")
+                phone = filename.replace('.session', '')
+                kb.append([Button.inline("🗑 +" + phone + " (Admin " + admin_id + ")", "em_unshare_" + admin_id + "_" + phone, style="primary")])
+        kb.append([Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "em_manage_sharing", style="primary")])
+        await event.edit("🗑 انتخاب سشن برای حذف از اشتراک" if lang == "fa" else "🗑 Select session to unshare", buttons=kb)
+        return
+
+    if data.startswith("em_unshare_"):
+        if not is_owner(user_id):
+            await event.answer("⛔ دسترسی غیرمجاز" if lang == "fa" else "⛔ Unauthorized", alert=True)
+            return
+        parts = data[len("em_unshare_"):].split("_", 1)
+        if len(parts) != 2:
+            await event.answer("Error")
+            return
+        admin_id, phone = parts
+        filename = phone + ".session"
+        data_db = load_data()
+        shared = data_db.get("shared_sessions", [])
+        entry = {"admin_id": admin_id, "filename": filename}
+        if entry in shared:
+            shared.remove(entry)
+            data_db["shared_sessions"] = shared
+            save_data(data_db)
+            clear_user_cache()
+            await event.answer("✅ حذف شد" if lang == "fa" else "✅ Removed", alert=True)
+        else:
+            await event.answer("❌ یافت نشد" if lang == "fa" else "❌ Not found", alert=True)
+        shared = data_db.get("shared_sessions", [])
+        if not shared:
+            await event.edit("❌ سشن مشترکی وجود ندارد" if lang == "fa" else "❌ No shared sessions",
+                            buttons=[[Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "em_manage_sharing", style="primary")]])
+            return
+        kb = []
+        for s in shared:
+            if isinstance(s, dict):
+                a_id = s.get("admin_id", "")
+                fn = s.get("filename", "")
+                ph = fn.replace('.session', '')
+                kb.append([Button.inline("🗑 +" + ph + " (Admin " + a_id + ")", "em_unshare_" + a_id + "_" + ph, style="primary")])
+        kb.append([Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "em_manage_sharing", style="primary")])
+        await event.edit("🗑 انتخاب سشن برای حذف از اشتراک" if lang == "fa" else "🗑 Select session to unshare", buttons=kb)
+        return
+
+    if data == "em_smtp_add":
+        USER_STATE[user_id] = {"section": "email", "flow": "smtp", "step": "waiting_email"}
+        await event.edit("📧 آدرس Gmail را وارد کنید" if lang == "fa" else "📧 Enter Gmail address")
+        return
+
+    if data == "em_smtp_list":
+        smtp_list = admin_data.get("smtp", [])
+        if not smtp_list:
+            await event.edit("❌ SMTP ثبت نشده" if lang == "fa" else "❌ No SMTP found",
+                            buttons=[[Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "em_back", style="primary")]])
+            return
+        kb = []
+        row = []
+        for smtp in smtp_list:
+            email = smtp.get("email", "")
+            if email:
+                row.append(Button.inline(email, "em_smtp_view_" + email, style="primary"))
+                if len(row) == 2:
+                    kb.append(row)
+                    row = []
+        if row:
+            kb.append(row)
+        kb.append([Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "em_back", style="primary")])
+        await event.edit("📋 لیست SMTP", buttons=kb)
+        return
+
+    if data.startswith("em_smtp_view_"):
+        email = data.replace("em_smtp_view_", "", 1)
+        kb = [
+            [Button.inline("🗑 حذف" if lang == "fa" else "DELETE", "em_smtp_del_" + email, style="primary")],
+            [Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "em_smtp_list", style="primary")]
+        ]
+        await event.edit("📧 " + email + "\n\nحذف شود؟" if lang == "fa" else "📧 " + email + "\n\nDelete?", buttons=kb)
+        return
+
+    if data.startswith("em_smtp_del_"):
+        email = data.replace("em_smtp_del_", "", 1)
+        admin_data["smtp"] = [s for s in admin_data.get("smtp", []) if s.get("email") != email]
+        save_data(data_db)
+        smtp_list = admin_data["smtp"]
+        if not smtp_list:
+            await event.edit("✅ حذف شد\n📭 لیست خالی" if lang == "fa" else "✅ Deleted\nEmpty list",
+                            buttons=[[Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "em_back", style="primary")]])
+            return
+        kb = []
+        row = []
+        for s in smtp_list:
+            em = s.get("email", "")
+            row.append(Button.inline(em, "em_smtp_view_" + em, style="primary"))
+            if len(row) == 2:
+                kb.append(row)
+                row = []
+        if row:
+            kb.append(row)
+        kb.append([Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "em_back", style="primary")])
+        await event.edit("📋 لیست SMTP", buttons=kb)
+        return
+
+    if data == "em_activate":
+        smtp_list = admin_data.get("smtp", [])
+        active = admin_data.get("active_senders", [])
+        kb = []
+        for s in smtp_list:
+            email = s.get("email", "")
+            status = "🟢" if email in active else "🔴"
+            kb.append([Button.inline(status + " " + email, "em_toggle_" + email, style="primary")])
+        kb.append([Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "em_back", style="primary")])
+        await event.edit("🟢 انتخاب SMTP فعال" if lang == "fa" else "🟢 Select active SMTP", buttons=kb)
+        return
+
+    if data.startswith("em_toggle_"):
+        email = data.replace("em_toggle_", "", 1)
+        active = admin_data.get("active_senders", [])
+        if email in active:
+            active.remove(email)
+        else:
+            active.append(email)
+        save_data(data_db)
+        kb = []
+        for s in admin_data.get("smtp", []):
+            em = s.get("email", "")
+            status = "🟢" if em in active else "🔴"
+            kb.append([Button.inline(status + " " + em, "em_toggle_" + em, style="primary")])
+        kb.append([Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "em_back", style="primary")])
+        await event.edit("🟢 انتخاب SMTP فعال" if lang == "fa" else "🟢 Select active SMTP", buttons=kb)
+        await event.answer("✅ وضعیت تغییر کرد" if lang == "fa" else "✅ Status changed")
+        return
+
+    if data == "em_single_send":
+        USER_STATE[user_id] = {"section": "email", "flow": "single", "step": "to"}
+        await event.edit("📧 گیرنده را وارد کنید" if lang == "fa" else "📧 Enter recipient")
+        return
+
+    if data == "em_bulk_send":
+        USER_STATE[user_id] = {"section": "email", "flow": "bulk", "step": "subject"}
+        await event.edit("✏️ موضوع را وارد کنید" if lang == "fa" else "✏️ Enter subject")
+        return
+
+    if data == "em_add_recip":
+        USER_STATE[user_id] = {"section": "email", "step": "add_recipient"}
+        await event.edit("📧 ایمیل گیرنده را ارسال کنید" if lang == "fa" else "📧 Send recipient email")
+        return
+
+    if data == "em_clear_recip":
+        admin_data["recipients"] = []
+        save_data(data_db)
+        await event.edit("🗑 پاک شد" if lang == "fa" else "🗑 Cleared")
+        return
+
+    if data == "em_recips":
+        recips = admin_data.get("recipients", [])
+        text = "\n".join(recips) if recips else ("خالی" if lang == "fa" else "Empty")
+        await event.edit(text, buttons=[[Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "em_back", style="primary")]])
+        return
+
+    if data == "em_stats":
+        today = data_db.get("send_today", 0)
+        week = data_db.get("send_week", 0)
+        total = data_db.get("total_reports", 0)
+        await event.edit(
+            "📊 ارسال امروز: " + str(today) + "\n📊 ارسال این هفته: " + str(week) + "\n📊 کل ریپورت‌ها: " + str(total)
+            if lang == "fa" else
+            "📊 Today: " + str(today) + "\n📊 This Week: " + str(week) + "\n📊 Total Reports: " + str(total)
+        )
+        return
+
+    if data == "em_agency":
+        await event.answer("بخش نمایندگی غیرفعال است" if lang == "fa" else "Agency disabled", alert=True)
+        return
+
+    if data in ["em_broadcast", "em_msg_user", "em_block", "em_unblock", "em_force_channel", "em_fc_add", "em_fc_remove", "em_fc_list"]:
+        if not is_owner(user_id):
+            await event.answer("⛔ دسترسی غیرمجاز" if lang == "fa" else "⛔ Unauthorized", alert=True)
             return
 
-    text = update.message.text or ""
-
-    MAIN_MENU_BUTTONS = [
-        "🛍️ مشاهده محصولات", "🛒 سبد خرید من", "👤 حساب کاربری",
-        "💰 کیف پول", "📱 برنامه‌های اتصال", "🧪 تست رایگان",
-        "🎁 دعوت دوستان", "📜 سفارش‌های من", "🔍 پیگیری سفارش",
-        "📞 پشتیبانی", "ℹ️ راهنما", "⚙️ پنل مدیریت", "🔙 بازگشت"
-    ]
-    if text in MAIN_MENU_BUTTONS:
-        clear_states(context)
-
-    # 🔥 حالت‌های حساس اولویت‌دار
-    if context.user_data.get('awaiting_broadcast') and dm.is_owner(uid):
-        await handle_broadcast(update, context); return
-    if context.user_data.get('sending_config_for'):
-        await send_config(update, context); return
-    if context.user_data.get('awaiting_topup_amount'):
-        await handle_topup_amount(update, context); return
-    if context.user_data.get('awaiting_topup_receipt'):
-        await handle_topup_receipt(update, context); return
-    if context.user_data.get('awaiting_test_config_add'):
-        await handle_test_config_add(update, context); return
-    if context.user_data.get('awaiting_increase_all') or context.user_data.get('awaiting_decrease_all'):
-        await handle_all_balance(update, context); return
-    if context.user_data.get('awaiting_edit_product'):
-        await handle_edit_product(update, context); return
-    if context.user_data.get('awaiting_config_add'):
-        await handle_add_config(update, context); return
-    if context.user_data.get('awaiting_user_check'):
-        await handle_user_check(update, context); return
-    if context.user_data.get('awaiting_ban_toggle'):
-        await handle_ban_toggle(update, context); return
-    if context.user_data.get('awaiting_search_user'):
-        await handle_search_user(update, context); return
-    if context.user_data.get('awaiting_wallet_user') or context.user_data.get('awaiting_wallet_amount'):
-        await handle_wallet_admin(update, context); return
-    if context.user_data.get('awaiting_support'):
-        await handle_settings(update, context); return
-    if context.user_data.get('awaiting_add_admin'):
-        await handle_admin_edit(update, context); return
-    if context.user_data.get('awaiting_add_owner'):
-        await handle_owner_edit(update, context); return
-    if (context.user_data.get('awaiting_product_name') or
-        context.user_data.get('awaiting_product_price') or
-        context.user_data.get('awaiting_product_stock') or
-        context.user_data.get('awaiting_product_configs')):
-        await handle_add_product(update, context); return
-    if context.user_data.get('awaiting_stock_increase') or context.user_data.get('awaiting_stock_decrease'):
-        await handle_stock_change(update, context); return
-    if (context.user_data.get('awaiting_coupon_percent') or
-        context.user_data.get('awaiting_coupon_max') or
-        context.user_data.get('awaiting_coupon_code')):
-        await handle_add_coupon(update, context); return
-    if context.user_data.get('awaiting_coupon_delete'):
-        await handle_del_coupon(update, context); return
-    if context.user_data.get('awaiting_coupon_input'):
-        await handle_coupon_input(update, context); return
-    if context.user_data.get('awaiting_ref_bonus'):
-        await handle_set_ref_bonus(update, context); return
-    if context.user_data.get('awaiting_welcome_msg'):
-        await handle_welcome_msg(update, context); return
-    if context.user_data.get('awaiting_help_text'):
-        await handle_help_text(update, context); return
-    if context.user_data.get('awaiting_order_track'):
-        await handle_track_order(update, context); return
-    if context.user_data.get('awaiting_card_number'):
-        await handle_add_card_number(update, context); return
-    if context.user_data.get('awaiting_card_holder'):
-        await handle_add_card_holder(update, context); return
-    if context.user_data.get('awaiting_app_name'):
-        await handle_add_app_name(update, context); return
-    if context.user_data.get('awaiting_app_file'):
-        await handle_add_app_file(update, context); return
-    if context.user_data.get('awaiting_apps_text'):
-        await handle_apps_text(update, context); return
-    if context.user_data.get('awaiting_dm_user'):
-        await handle_dm_user(update, context); return
-    if context.user_data.get('awaiting_dm_text'):
-        await handle_dm_text(update, context); return
-    if context.user_data.get('awaiting_channel_id'):
-        await handle_channel_id(update, context); return
-    if context.user_data.get('awaiting_channel_link'):
-        await handle_channel_link(update, context); return
-    if context.user_data.get('awaiting_group_id'):
-        await handle_group_id(update, context); return
-    if context.user_data.get('awaiting_group_link'):
-        await handle_group_link(update, context); return
-    if context.user_data.get('awaiting_forced_message'):
-        await handle_forced_message(update, context); return
-
-    if await admin_text_handler(update, context):
+    if data == "em_broadcast":
+        USER_STATE[user_id] = {"section": "email", "step": "waiting_broadcast"}
+        await event.edit("📨 متن همگانی را ارسال کنید" if lang == "fa" else "📨 Send broadcast message")
         return
 
-    if text == "🛍️ مشاهده محصولات":
-        await show_products(update, context)
-    elif text == "🛒 سبد خرید من":
-        await show_cart(update, context)
-    elif text == "👤 حساب کاربری":
-        await show_account(update, context)
-    elif text == "💰 کیف پول":
-        await wallet_menu(update, context)
-    elif text == "📱 برنامه‌های اتصال":
-        await show_apps(update, context)
-    elif text == "🧪 تست رایگان":
-        await test_free_menu(update, context)
-    elif text == "🎁 دعوت دوستان":
-        await show_referral(update, context)
-    elif text == "📜 سفارش‌های من":
-        await show_my_orders(update, context)
-    elif text == "🔍 پیگیری سفارش":
-        await track_order_prompt(update, context)
-    elif text == "ℹ️ راهنما":
-        await show_help(update, context)
-    elif text == "📞 پشتیبانی":
-        await show_support(update, context)
+    if data == "em_msg_user":
+        USER_STATE[user_id] = {"section": "email", "step": "waiting_msg_user_id"}
+        await event.edit("🆔 آیدی کاربر را ارسال کنید" if lang == "fa" else "🆔 Send user ID")
+        return
+
+    if data == "em_block":
+        USER_STATE[user_id] = {"section": "email", "step": "waiting_block_id"}
+        await event.edit("🚫 آیدی برای بلاک" if lang == "fa" else "🚫 Send ID to block")
+        return
+
+    if data == "em_unblock":
+        USER_STATE[user_id] = {"section": "email", "step": "waiting_unblock_id"}
+        await event.edit("✅ آیدی برای آنبلاک" if lang == "fa" else "✅ Send ID to unblock")
+        return
+
+    if data == "em_force_channel":
+        await event.edit("📢 مدیریت کانال اجباری" if lang == "fa" else "📢 Manage Force Channel",
+                        buttons=force_channel_keyboard(user_id))
+        return
+
+    if data == "em_fc_add":
+        USER_STATE[user_id] = {"section": "email", "step": "waiting_fc_add"}
+        await event.edit("📢 لینک یا یوزرنیم کانال را ارسال کنید" if lang == "fa" else "📢 Send channel username/link")
+        return
+
+    if data == "em_fc_remove":
+        USER_STATE[user_id] = {"section": "email", "step": "waiting_fc_remove"}
+        await event.edit("🗑 یوزرنیم کانال برای حذف" if lang == "fa" else "🗑 Send username to remove")
+        return
+
+    if data == "em_fc_list":
+        channels = data_db.get("force_channels", [])
+        text = "\n".join(channels) if channels else ("خالی" if lang == "fa" else "Empty")
+        await event.edit(text)
+        return
+
+    if data == "em_back":
+        await event.edit("📧 ایمیل ریپورتر" if lang == "fa" else "📧 Email Reporter",
+                        buttons=email_menu_keyboard(user_id))
+        return
+
+    await event.answer("Unknown email callback")
+
+# =============== TELEGRAM CALLBACKS ===============
+
+async def telegram_callback(event, data, user_id, lang):
+    if not can_telegram_reporter(user_id):
+        await event.answer("⛔ دسترسی غیرمجاز" if lang == "fa" else "⛔ Unauthorized access", alert=True)
+        return
+
+    if data in ["tg_report", "tg_report_post", "tg_report_profile", "tg_report_bot", "tg_report_account", "tg_manual_report"]:
+        sessions = get_user_sessions(user_id)
+        if not sessions:
+            await event.answer("❌ هیچ اکانتی در دسترس نیست" if lang == "fa" else "❌ No accounts available", alert=True)
+            return
+        report_type_map = {
+            "tg_report": "report", "tg_report_post": "report_post",
+            "tg_report_profile": "report_profile", "tg_report_bot": "report_bot",
+            "tg_report_account": "report_account", "tg_manual_report": "manual_report"
+        }
+        USER_STATE[user_id] = {"section": "telegram", "type": report_type_map[data], "step": "count", "sessions": sessions}
+        await event.edit("🔢 تعداد اکانت؟ (1-" + str(len(sessions)) + ")" if lang == "fa" else "🔢 Number of accounts? (1-" + str(len(sessions)) + ")")
+        return
+
+    if data == "tg_list_all":
+        sessions = get_all_sessions()
+        if not sessions:
+            await event.answer("❌ اکانتی وجود ندارد" if lang == "fa" else "❌ No accounts", alert=True)
+            return
+        kb = []
+        for admin_id, filename in sessions[:15]:
+            phone = filename.replace('.session', '')
+            kb.append([
+                Button.inline("📱 +" + phone + " (Admin " + admin_id + ")", "noop", style="primary"),
+                Button.inline("🗑", "tg_delacc_" + admin_id + "_" + phone, style="primary")
+            ])
+        kb.append([Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "tg_back", style="primary")])
+        await event.edit("📋 لیست اکانت‌ها" if lang == "fa" else "📋 Accounts", buttons=kb)
+        return
+
+    if data == "tg_add_acc":
+        if is_owner(user_id):
+            USER_STATE[user_id] = {"section": "telegram", "step": "select_admin"}
+            await event.edit("🆔 آیدی عددی ادمین مقصد را وارد کنید (یا 0 برای خودتان)" if lang == "fa" else "🆔 Enter target admin ID (or 0 for yourself)")
+        else:
+            USER_STATE[user_id] = {"section": "telegram", "step": "phone", "target_admin": user_id}
+            await event.edit("📱 شماره تلفن با + را وارد کنید" if lang == "fa" else "📱 Enter phone number with +")
+        return
+
+    if data == "tg_del_acc":
+        if is_owner(user_id):
+            USER_STATE[user_id] = {"section": "telegram", "step": "delete_select_admin"}
+            await event.edit("🆔 آیدی عددی ادمین برای حذف اکانت را وارد کنید" if lang == "fa" else "🆔 Enter admin ID to delete account from")
+        else:
+            USER_STATE[user_id] = {"section": "telegram", "step": "delete_phone", "target_admin": user_id}
+            await event.edit("📱 شماره تلفن برای حذف را وارد کنید" if lang == "fa" else "📱 Enter phone number to delete")
+        return
+
+    if data.startswith("tg_delacc_"):
+        parts = data[len("tg_delacc_"):].split("_", 1)
+        if len(parts) != 2:
+            await event.answer("Error")
+            return
+        admin_id_str, phone_clean = parts
+        if not is_owner(user_id) and admin_id_str != str(user_id):
+            await event.answer("⛔ Unauthorized", alert=True)
+            return
+        admin_dir = get_admin_sessions_dir(int(admin_id_str))
+        path = os.path.join(admin_dir, phone_clean + ".session")
+        if os.path.exists(path):
+            os.remove(path)
+            data_db = load_data()
+            shared = data_db.get("shared_sessions", [])
+            shared = [s for s in shared if not (isinstance(s, dict) and s.get("admin_id") == admin_id_str and s.get("filename") == phone_clean + ".session")]
+            data_db["shared_sessions"] = shared
+            save_data(data_db)
+            clear_user_cache()
+            await event.answer("✅ حذف شد" if lang == "fa" else "✅ Deleted", alert=True)
+        else:
+            await event.answer("❌ یافت نشد" if lang == "fa" else "❌ Not found", alert=True)
+        sessions = get_all_sessions()
+        kb = []
+        for a_id, fn in sessions[:15]:
+            ph = fn.replace('.session', '')
+            kb.append([
+                Button.inline("📱 +" + ph + " (Admin " + a_id + ")", "noop", style="primary"),
+                Button.inline("🗑", "tg_delacc_" + a_id + "_" + ph, style="primary")
+            ])
+        kb.append([Button.inline("🔙 بازگشت" if lang == "fa" else "BACK", "tg_back", style="primary")])
+        await event.edit("📋 لیست اکانت‌ها" if lang == "fa" else "📋 Accounts", buttons=kb)
+        return
+
+    if data == "tg_back":
+        await event.edit("🚫 تلگرام ریپورتر" if lang == "fa" else "🚫 Telegram Reporter",
+                        buttons=telegram_menu_keyboard(user_id))
+        return
+
+    if data.startswith("tg_reason_"):
+        reason_key = data.replace("tg_reason_", "", 1)
+        state = USER_STATE.get(user_id, {})
+        if not state:
+            await event.answer("Session expired")
+            return
+        state["reason_key"] = reason_key
+        if state.get("type") == "manual_report":
+            state["step"] = "custom_reason"
+            await event.edit("📝 متن گزارش سفارشی (حداقل 4 خط)" if lang == "fa" else "📝 Enter custom report message (min 4 lines)")
+        else:
+            state["step"] = "count_per_account"
+            await event.edit("🔢 تعداد ریپورت هر اکانت؟ (1-50)" if lang == "fa" else "🔢 Reports per account? (1-50)")
+        return
+
+    await event.answer("Unknown telegram callback")
+
+# =============== INSTAGRAM CALLBACKS ===============
+
+async def instagram_callback(event, data, user_id, lang):
+    fa = lang == "fa"
+    if data == "ig_back":
+        await event.edit("📸 ریپورتر اینستاگرام" if fa else "📸 Instagram Reporter",
+                        buttons=insta_menu_keyboard(user_id))
+        return
+    if data == "ig_list":
+        accs = load_insta_accounts()
+        if not accs:
+            await event.edit("📭 اکانتی ثبت نشده" if fa else "📭 No accounts",
+                            buttons=insta_menu_keyboard(user_id))
+            return
+        txt = "📋 اکانت‌های اینستاگرام:\n\n"
+        for u in accs:
+            txt += "• @" + u + "\n"
+        await event.edit(txt, buttons=insta_menu_keyboard(user_id))
+        return
+    if data == "ig_add":
+        USER_STATE[user_id] = {"section": "instagram", "step": "ig_add_user"}
+        await event.edit("👤 یوزرنیم اکانت اینستاگرام (بدون @) را وارد کن:" if fa else "👤 Enter Instagram username:")
+        return
+    if data == "ig_import":
+        if not is_owner(user_id):
+            await event.answer("⛔ Unauthorized", alert=True)
+            return
+        USER_STATE[user_id] = {"section": "instagram", "step": "ig_import_path"}
+        await event.edit("📁 مسیر فایل JSON را وارد کن (مثلاً accounts.json):" if fa else "📁 Enter JSON file path:")
+        return
+    if data == "ig_del":
+        accs = load_insta_accounts()
+        if not accs:
+            await event.answer("اکانتی نیست", alert=True)
+            return
+        kb = []
+        for u in list(accs.keys())[:30]:
+            kb.append([Button.inline("🗑 @" + u, "ig_delacc_" + u, style="danger")])
+        kb.append([Button.inline("🔙 بازگشت", "ig_back", style="primary")])
+        await event.edit("🗑 انتخاب اکانت برای حذف:", buttons=kb)
+        return
+    if data.startswith("ig_delacc_"):
+        u = data[len("ig_delacc_"):]
+        accs = load_insta_accounts()
+        if u in accs:
+            try:
+                os.remove(accs[u]["session_file"])
+            except:
+                pass
+            del accs[u]
+            save_insta_accounts(accs)
+            await event.answer("✅ حذف شد", alert=True)
+        else:
+            await event.answer("❌ نبود", alert=True)
+        accs = load_insta_accounts()
+        if not accs:
+            await event.edit("📭 خالی", buttons=insta_menu_keyboard(user_id))
+            return
+        kb = []
+        for x in list(accs.keys())[:30]:
+            kb.append([Button.inline("🗑 @" + x, "ig_delacc_" + x, style="danger")])
+        kb.append([Button.inline("🔙 بازگشت", "ig_back", style="primary")])
+        await event.edit("🗑 انتخاب اکانت:", buttons=kb)
+        return
+    if data in ("ig_report_post", "ig_report_profile"):
+        accs = load_insta_accounts()
+        if not accs:
+            await event.answer("❌ اول اکانت اینستاگرام اضافه کن", alert=True)
+            return
+        USER_STATE[user_id] = {
+            "section": "instagram",
+            "type": "post" if data == "ig_report_post" else "profile",
+            "step": "ig_count",
+            "accounts": list(accs.keys())
+        }
+        await event.edit("🔢 چند اکانت برای ریپورت؟ (1-" + str(len(accs)) + ")" if fa else "🔢 How many accounts?")
+        return
+    if data.startswith("ig_reason_"):
+        rk = data.replace("ig_reason_", "")
+        state = USER_STATE.get(user_id, {})
+        if not state:
+            await event.answer("Session expired", alert=True)
+            return
+        state["reason_key"] = rk
+        state["step"] = "ig_reports_per"
+        await event.edit("🔢 چند ریپورت با هر اکانت؟ (1-30)" if fa else "🔢 Reports per account? (1-30)")
+        return
+    await event.answer("Unknown ig")
+
+# =============== MESSAGE HANDLERS ===============
+
+async def message_handler(event):
+    if event.text.startswith('/'):
+        return
+
+    text = event.text.strip()
+    user_id = event.sender_id
+    state = USER_STATE.get(user_id, {})
+    lang = get_user_lang(user_id) or "fa"
+
+    if not state:
+        return
+
+    if state.get("section") == "support":
+        if state.get("step") == "waiting_message":
+            if not text:
+                await event.reply("❌ متن خالی است")
+                return
+            data_db = load_data()
+            tickets = data_db.setdefault("support_tickets", {})
+            lst = tickets.setdefault(str(user_id), [])
+            t = {
+                "msg": text,
+                "time": datetime.now(pytz.timezone('Asia/Tehran')).isoformat(),
+                "status": "pending",
+                "from_name": event.sender.first_name or ""
+            }
+            lst.append(t)
+            save_data(data_db)
+            for oid in OWNER_IDS:
+                try:
+                    kb = [
+                        [Button.inline("🚫 بلاک کاربر", "sup_block_" + str(user_id), style="danger")],
+                        [Button.inline("✍️ پاسخ دادن", "sup_reply_" + str(user_id), style="primary")]
+                    ]
+                    await event.client.send_message(
+                        oid,
+                        "🎧 **پیام جدید از پشتیبانی**\n\n"
+                        "👤 از: `" + str(user_id) + "`\n"
+                        "📛 نام: " + (event.sender.first_name or "نامشخص") + "\n\n"
+                        "💬 محتوای پیام:\n" + text,
+                        buttons=kb
+                    )
+                except Exception as e:
+                    logger.error("Support notify owner error: " + str(e))
+            USER_STATE.pop(user_id, None)
+            await event.reply(
+                "✅ پیام شما برای پشتیبانی ارسال شد. به‌زودی پاسخ داده می‌شود.",
+                buttons=[[Button.inline("🔙 بازگشت", "back_main", style="primary")]]
+            )
+            return
+
+    if state.get("action") == "reply_user" and state.get("step") == "waiting_reply":
+        target = state.get("target_user")
+        if target:
+            try:
+                await event.client.send_message(target, "🎧 **پاسخ پشتیبانی:**\n\n" + text)
+                await event.reply("✅ پاسخ ارسال شد به کاربر `" + str(target) + "`")
+            except Exception as e:
+                await event.reply("❌ ارسال نشد: " + str(e)[:100])
+        USER_STATE.pop(user_id, None)
+        return
+
+    if not (is_owner(user_id) or is_admin(user_id)):
+        USER_STATE.pop(user_id, None)
+        return
+
+    if state.get("action") == "add_owner" and state.get("step") == "waiting_user_id":
+        if not text.isdigit():
+            await event.reply("❌ لطفاً یک آیدی عددی وارد کنید")
+            return
+        new_owner = int(text)
+        if new_owner in OWNER_IDS:
+            await event.reply("⚠️ این کاربر قبلاً مالک است")
+            USER_STATE.pop(user_id, None)
+            return
+        OWNER_IDS.append(new_owner)
+        data_db = load_data()
+        data_db.setdefault("admin_data", {}).setdefault(str(new_owner), {"smtp": [], "active_senders": [], "recipients": []})
+        save_data(data_db)
+        await event.reply("👑 کاربر `" + str(new_owner) + "` به مالکین اضافه شد.")
+        try:
+            await event.client.send_message(new_owner, "👑 شما به عنوان مالک ربات انتخاب شدید!\n\nبرای شروع /start را ارسال کنید.")
+        except:
+            pass
+        USER_STATE.pop(user_id, None)
+        return
+
+    if state.get("action") == "extend_admin" and state.get("step") == "waiting_user_id":
+        if not text.isdigit():
+            await event.reply("❌ آیدی عددی وارد کنید")
+            return
+        target_user = int(text)
+        data_db = load_data()
+        if str(target_user) not in data_db.get("admins", {}):
+            await event.reply("❌ این کاربر ادمین نیست")
+            USER_STATE.pop(user_id, None)
+            return
+        state["target_user"] = target_user
+        state["step"] = "waiting_duration"
+        await event.reply("📅 مدت تمدید را انتخاب کنید:", buttons=extend_duration_keyboard(lang))
+        return
+
+    if state.get("action") == "add_admin" and state.get("step") == "waiting_user_id":
+        if not text.isdigit():
+            await event.reply("❌ لطفاً یک آیدی عددی وارد کنید" if lang == "fa" else "❌ Please enter a numeric ID")
+            return
+        target_user = int(text)
+        state["target_user"] = target_user
+        state["step"] = "waiting_duration"
+        await event.reply("⏰ مدت ادمین را انتخاب کنید:" if lang == "fa" else "⏰ Select admin duration:",
+                         buttons=admin_duration_keyboard(lang))
+        return
+
+    section = state.get("section")
+    if section == "email":
+        await email_message_handler(event, state, text, user_id, lang)
+    elif section == "telegram":
+        await telegram_message_handler(event, state, text, user_id, lang)
+    elif section == "instagram":
+        await instagram_message_handler(event, state, text, user_id, lang)
+
+async def instagram_message_handler(event, state, text, user_id, lang):
+    fa = lang == "fa"
+    step = state.get("step")
+
+    if step == "ig_add_user":
+        u = text.strip().lstrip("@")
+        if not u:
+            await event.reply("❌ خالی")
+            return
+        state["username"] = u
+        state["step"] = "ig_add_pass"
+        await event.reply("🔑 پسورد را وارد کن:")
+        return
+
+    if step == "ig_add_pass":
+        username = state["username"]
+        password = text.strip()
+        await event.reply("⏳ در حال لوگین...")
+        loop = asyncio.get_event_loop()
+        cl, err = await loop.run_in_executor(None, insta_login_blocking, username, password)
+        if err:
+            await event.reply("❌ " + err)
+            USER_STATE.pop(user_id, None)
+            return
+        await event.reply("✅ اکانت @" + username + " اضافه شد")
+        USER_STATE.pop(user_id, None)
+        return
+
+    if step == "ig_import_path":
+        path = text.strip()
+        if not os.path.exists(path):
+            await event.reply("❌ فایل پیدا نشد: " + path)
+            return
+        accounts = load_insta_accounts_from_json(path)
+        await event.reply("📥 " + str(len(accounts)) + " اکانت پیدا شد. شروع لوگین...")
+        loop = asyncio.get_event_loop()
+        ok = 0
+        fail = 0
+        errs = []
+        for a in accounts:
+            login_id = a.get("username") or a.get("email") or a.get("phone")
+            pw = a.get("password")
+            if not login_id or not pw:
+                fail += 1
+                continue
+            cl, err = await loop.run_in_executor(None, insta_login_blocking, login_id, pw, a.get("username") or login_id)
+            if err:
+                fail += 1
+                errs.append("@" + str(login_id) + ": " + err)
+            else:
+                ok += 1
+        out = "✅ موفق: " + str(ok) + "\n❌ ناموفق: " + str(fail)
+        if errs:
+            out += "\n\n⚠️ " + "\n".join(errs[:10])
+        await event.reply(out[:3500])
+        USER_STATE.pop(user_id, None)
+        return
+
+    if step == "ig_count":
+        try:
+            n = int(text)
+            accs = state["accounts"]
+            if n < 1 or n > len(accs):
+                await event.reply("❌ بین 1 تا " + str(len(accs)))
+                return
+            state["count"] = n
+            state["selected"] = accs[:n]
+            state["step"] = "ig_target"
+            await event.reply("🎯 لینک/یوزرنیم هدف را وارد کن:")
+        except ValueError:
+            await event.reply("❌ عدد")
+        return
+
+    if step == "ig_target":
+        target = text.strip().lstrip("@")
+        if not target:
+            await event.reply("❌ خالی")
+            return
+        state["target"] = target
+        state["step"] = "ig_reason"
+        await event.reply("📝 دلیل ریپورت را انتخاب کن:", buttons=insta_reason_keyboard())
+        return
+
+    if step == "ig_reports_per":
+        try:
+            n = int(text)
+            if n < 1 or n > 30:
+                await event.reply("❌ 1 تا 30")
+                return
+            state["count_per"] = n
+            await _run_insta_report(event, state, user_id, lang)
+            USER_STATE.pop(user_id, None)
+        except ValueError:
+            await event.reply("❌ عدد")
+        return
+
+async def _run_insta_report(event, state, user_id, lang):
+    target = state["target"]
+    rk = state.get("reason_key", "1")
+    reason_name, reason_id, default_text = INSTA_REPORT_REASONS[rk]
+    selected = state.get("selected", [])
+    count_per = state.get("count_per", 1)
+    op_type = state.get("type", "profile")
+    total_ok = 0
+    total_fail = 0
+    errs = []
+    await event.reply(
+        "🚀 شروع ریپورت اینستاگرام\n🎯 " + target +
+        "\n📝 " + reason_name +
+        "\n👥 " + str(len(selected)) + " اکانت × " + str(count_per) + " ریپورت",
+        buttons=cancel_keyboard(lang)
+    )
+    loop = asyncio.get_event_loop()
+    ACTIVE_OPERATIONS[user_id] = True
+    for i, acc in enumerate(selected, 1):
+        if ACTIVE_OPERATIONS.get(user_id) is False:
+            break
+        if op_type == "profile":
+            s, f, err = await loop.run_in_executor(
+                None, insta_report_user_blocking, acc, target, reason_id, default_text, count_per
+            )
+        else:
+            s, f, err = await loop.run_in_executor(
+                None, insta_report_media_blocking, acc, target, reason_id, default_text, count_per
+            )
+        total_ok += s
+        total_fail += f
+        if err:
+            errs.append("@" + acc + ": " + err)
+        await asyncio.sleep(random.uniform(2, 5))
+        if i % 5 == 0:
+            try:
+                await event.reply("📊 " + str(i) + "/" + str(len(selected)) +
+                                 " | ✅ " + str(total_ok) + " | ❌ " + str(total_fail))
+            except:
+                pass
+    result = ("📊 پایان ریپورت اینستاگرام\n\n🎯 " + target +
+              "\n📝 " + reason_name +
+              "\n✅ موفق: " + str(total_ok) +
+              "\n❌ ناموفق: " + str(total_fail))
+    if errs:
+        result += "\n\n⚠️ " + "\n".join(errs[:5])
+    await event.reply(result)
+    ACTIVE_OPERATIONS[user_id] = False
+
+async def email_message_handler(event, state, text, user_id, lang):
+    data_db = load_data()
+    admin_data = get_admin_data(user_id)
+    flow = state.get("flow")
+    step = state.get("step")
+
+    if step == "share_session_select":
+        await event.answer("از دکمه‌ها استفاده کنید" if lang == "fa" else "Use buttons", alert=True)
+        return
+
+    if flow == "smtp":
+        if step == "waiting_email":
+            if "@" not in text or "." not in text:
+                await event.reply("❌ ایمیل معتبر نیست" if lang == "fa" else "❌ Invalid email")
+                return
+            state["email"] = text
+            state["step"] = "waiting_password"
+            await event.reply("🔑 App Password را وارد کنید" if lang == "fa" else "🔑 Enter App Password")
+            return
+        if step == "waiting_password":
+            email = state["email"]
+            password = text.replace(" ", "")
+            ok = await test_smtp_connection(email, password)
+            if not ok:
+                USER_STATE.pop(user_id, None)
+                await event.reply("❌ ایمیل یا App Password اشتباه است" if lang == "fa" else "❌ Wrong email or app password")
+                return
+            admin_data.setdefault("smtp", []).append({"email": email, "password": password})
+            save_data(data_db)
+            USER_STATE.pop(user_id, None)
+            await event.reply("✅ SMTP با موفقیت ذخیره شد" if lang == "fa" else "✅ SMTP saved successfully")
+            return
+
+    if flow == "single":
+        if step == "to":
+            if "@" not in text or "." not in text:
+                await event.reply("❌ ایمیل معتبر نیست" if lang == "fa" else "❌ Invalid email")
+                return
+            state["to"] = text
+            state["step"] = "subject"
+            await event.reply("📝 موضوع را وارد کنید" if lang == "fa" else "📝 Enter subject")
+            return
+        if step == "subject":
+            state["subject"] = text
+            state["step"] = "body"
+            await event.reply("📝 متن ایمیل را وارد کنید" if lang == "fa" else "📝 Enter email body")
+            return
+        if step == "body":
+            to = state["to"]
+            subject = state["subject"]
+            body = text
+            smtp_list = admin_data.get("smtp", [])
+            if not smtp_list:
+                USER_STATE.pop(user_id, None)
+                await event.reply("❌ SMTP موجود نیست" if lang == "fa" else "❌ No SMTP available")
+                return
+            active = admin_data.get("active_senders", [])
+            sender = next((s for s in smtp_list if s["email"] in active), smtp_list[0])
+            ok, _ = send_email_sync(sender["email"], sender["password"], to, subject, body)
+            if ok:
+                await event.reply("✅ ارسال شد" if lang == "fa" else "✅ Sent")
+            else:
+                await event.reply("❌ خطا در ارسال" if lang == "fa" else "❌ Send failed")
+            USER_STATE.pop(user_id, None)
+            return
+
+    if flow == "bulk":
+        if step == "subject":
+            state["subject"] = text
+            state["step"] = "body"
+            await event.reply("📝 متن ایمیل را وارد کنید" if lang == "fa" else "📝 Enter email body")
+            return
+        if step == "body":
+            subject = state["subject"]
+            body = text
+            recips = admin_data.get("recipients", [])
+            smtp_list = admin_data.get("smtp", [])
+            if not smtp_list:
+                USER_STATE.pop(user_id, None)
+                await event.reply("❌ SMTP ندارید" if lang == "fa" else "❌ No SMTP")
+                return
+            if not recips:
+                USER_STATE.pop(user_id, None)
+                await event.reply("❌ گیرنده‌ای نیست" if lang == "fa" else "❌ No recipients")
+                return
+            active = admin_data.get("active_senders", [])
+            sender = next((s for s in smtp_list if s["email"] in active), smtp_list[0])
+            success = 0
+            failed = 0
+            for r in recips:
+                ok, _ = send_email_sync(sender["email"], sender["password"], r, subject, body)
+                if ok:
+                    success += 1
+                else:
+                    failed += 1
+                await asyncio.sleep(1)
+            await event.reply(
+                "✅ تمام شد\n📨 کل: " + str(len(recips)) + "\n✅ موفق: " + str(success) + "\n❌ ناموفق: " + str(failed)
+                if lang == "fa" else
+                "✅ Done\n📨 Total: " + str(len(recips)) + "\n✅ Success: " + str(success) + "\n❌ Failed: " + str(failed)
+            )
+            USER_STATE.pop(user_id, None)
+            return
+
+    if step == "add_recipient":
+        emails = [x.strip() for x in text.splitlines() if x.strip()]
+        added = 0
+        dup = 0
+        for email in emails:
+            if email in admin_data["recipients"]:
+                dup += 1
+                continue
+            admin_data["recipients"].append(email)
+            added += 1
+        save_data(data_db)
+        await event.reply("✅ " + str(added) + " گیرنده اضافه شد\n⚠️ تکراری: " + str(dup) if lang == "fa" else
+                         "✅ " + str(added) + " added\n⚠️ duplicate: " + str(dup))
+        USER_STATE.pop(user_id, None)
+        return
+
+    if step == "waiting_broadcast":
+        if not is_owner(user_id):
+            USER_STATE.pop(user_id, None)
+            return
+        if not text.strip():
+            await event.reply("❌ متن خالی است" if lang == "fa" else "❌ Empty text")
+            return
+        data_db = load_data()
+        users = normalize_users(data_db.get("users", []))
+        sent = 0
+        blocked = 0
+        failed = 0
+        total = len(users)
+        if total == 0:
+            await event.reply("❌ کاربری وجود ندارد" if lang == "fa" else "❌ No users")
+            USER_STATE.pop(user_id, None)
+            return
+        msg = await event.reply("🚀 ارسال همگانی آغاز شد..." if lang == "fa" else "🚀 Broadcast started...")
+        for i, uid in enumerate(users, 1):
+            try:
+                await event.client.send_message(int(uid), text)
+                sent += 1
+            except errors.UserIsBlockedError:
+                blocked += 1
+            except:
+                failed += 1
+            if i % 10 == 0 or i == total:
+                percent = int(i * 100 / total)
+                bar = "🟩" * (percent // 10) + "⬜" * (10 - percent // 10)
+                try:
+                    await msg.edit(
+                        "🚀 ارسال همگانی\n" + bar + " " + str(percent) + "%\n👥 کل: " + str(total) + "\n📤 موفق: " + str(sent) + "\n🚫 بلاک: " + str(blocked) + "\n❌ خطا: " + str(failed)
+                        if lang == "fa" else
+                        "🚀 Broadcast\n" + bar + " " + str(percent) + "%\n👥 Total: " + str(total) + "\n📤 Sent: " + str(sent) + "\n🚫 Blocked: " + str(blocked) + "\n❌ Failed: " + str(failed)
+                    )
+                except:
+                    pass
+            await asyncio.sleep(0.05)
+        await msg.edit(
+            "✅ ارسال همگانی پایان یافت\n🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 100%\n👥 کل: " + str(total) + "\n📤 موفق: " + str(sent) + "\n🚫 بلاک: " + str(blocked) + "\n❌ خطا: " + str(failed)
+            if lang == "fa" else
+            "✅ Broadcast completed\n🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 100%\n👥 Total: " + str(total) + "\n📤 Sent: " + str(sent) + "\n🚫 Blocked: " + str(blocked) + "\n❌ Failed: " + str(failed)
+        )
+        USER_STATE.pop(user_id, None)
+        return
+
+    if step == "waiting_msg_user_id":
+        if not is_owner(user_id):
+            USER_STATE.pop(user_id, None)
+            return
+        if not text.isdigit():
+            await event.reply("❌ فقط آیدی عددی" if lang == "fa" else "❌ Numeric ID only")
+            return
+        state["target_user"] = int(text)
+        state["step"] = "waiting_msg_user_text"
+        await event.reply("✉️ متن پیام را ارسال کنید" if lang == "fa" else "✉️ Send message text")
+        return
+
+    if step == "waiting_msg_user_text":
+        if not is_owner(user_id):
+            USER_STATE.pop(user_id, None)
+            return
+        target = state.get("target_user")
+        if not target:
+            USER_STATE.pop(user_id, None)
+            return
+        try:
+            await event.client.send_message(target, text)
+            await event.reply("✅ پیام ارسال شد" if lang == "fa" else "✅ Message sent")
+        except:
+            await event.reply("❌ ارسال ناموفق" if lang == "fa" else "❌ Failed")
+        USER_STATE.pop(user_id, None)
+        return
+
+    if step == "waiting_block_id":
+        if not is_owner(user_id):
+            USER_STATE.pop(user_id, None)
+            return
+        if not text.isdigit():
+            await event.reply("❌ فقط آیدی عددی" if lang == "fa" else "❌ Numeric ID only")
+            return
+        data_db = load_data()
+        data_db.setdefault("blocked", [])
+        target = int(text)
+        if target not in data_db["blocked"]:
+            data_db["blocked"].append(target)
+            save_data(data_db)
+        await event.reply("🚫 کاربر بلاک شد" if lang == "fa" else "🚫 User blocked")
+        USER_STATE.pop(user_id, None)
+        return
+
+    if step == "waiting_unblock_id":
+        if not is_owner(user_id):
+            USER_STATE.pop(user_id, None)
+            return
+        if not text.isdigit():
+            await event.reply("❌ فقط آیدی عددی" if lang == "fa" else "❌ Numeric ID only")
+            return
+        data_db = load_data()
+        data_db.setdefault("blocked", [])
+        target = int(text)
+        if target in data_db["blocked"]:
+            data_db["blocked"].remove(target)
+            save_data(data_db)
+        await event.reply("✅ کاربر آنبلاک شد" if lang == "fa" else "✅ User unblocked")
+        USER_STATE.pop(user_id, None)
+        return
+
+    if step == "waiting_fc_add":
+        if not is_owner(user_id):
+            USER_STATE.pop(user_id, None)
+            return
+        if not text.strip():
+            await event.reply("❌ ورودی نامعتبر" if lang == "fa" else "❌ Invalid input")
+            return
+        channel = text.strip()
+        if not channel.startswith("@"):
+            channel = "@" + channel
+        data_db = load_data()
+        data_db.setdefault("force_channels", [])
+        if channel not in data_db["force_channels"]:
+            data_db["force_channels"].append(channel)
+            save_data(data_db)
+        await event.reply("✅ کانال اضافه شد" if lang == "fa" else "✅ Channel added")
+        USER_STATE.pop(user_id, None)
+        return
+
+    if step == "waiting_fc_remove":
+        if not is_owner(user_id):
+            USER_STATE.pop(user_id, None)
+            return
+        if not text.strip():
+            await event.reply("❌ ورودی نامعتبر" if lang == "fa" else "❌ Invalid input")
+            return
+        channel = text.strip()
+        if not channel.startswith("@"):
+            channel = "@" + channel
+        data_db = load_data()
+        data_db.setdefault("force_channels", [])
+        if channel in data_db["force_channels"]:
+            data_db["force_channels"].remove(channel)
+            save_data(data_db)
+        await event.reply("✅ کانال حذف شد" if lang == "fa" else "✅ Channel removed")
+        USER_STATE.pop(user_id, None)
+        return
+
+async def telegram_message_handler(event, state, text, user_id, lang):
+    step = state.get("step")
+
+    if step == "select_admin":
+        if not text.strip().isdigit() and text != "0":
+            await event.reply("❌ آیدی نامعتبر" if lang == "fa" else "❌ Invalid ID")
+            return
+        target_admin = user_id if text == "0" else int(text)
+        if target_admin != user_id and not is_admin(target_admin) and not is_owner(target_admin):
+            await event.reply("❌ ادمین یافت نشد" if lang == "fa" else "❌ Admin not found")
+            return
+        state["target_admin"] = target_admin
+        state["step"] = "phone"
+        await event.reply("📱 شماره تلفن با + را وارد کنید" if lang == "fa" else "📱 Enter phone number with +")
+        return
+
+    if step == "delete_select_admin":
+        if not text.strip().isdigit():
+            await event.reply("❌ آیدی نامعتبر" if lang == "fa" else "❌ Invalid ID")
+            return
+        target_admin = int(text)
+        if target_admin != user_id and not is_admin(target_admin) and not is_owner(target_admin):
+            await event.reply("❌ ادمین یافت نشد" if lang == "fa" else "❌ Admin not found")
+            return
+        state["target_admin"] = target_admin
+        state["step"] = "delete_phone"
+        await event.reply("📱 شماره تلفن برای حذف را وارد کنید" if lang == "fa" else "📱 Enter phone number to delete")
+        return
+
+    if step == "phone":
+        if not await validate_phone_number(text):
+            await event.reply("❌ شماره نامعتبر است" if lang == "fa" else "❌ Invalid phone number")
+            return
+        state["phone"] = text
+        client = TelegramClient(StringSession(), API_ID, API_HASH)
+        await client.connect()
+        try:
+            await client.send_code_request(text)
+            state["client"] = client
+            state["step"] = "code"
+            await event.reply("✅ کد ارسال شد. کد را وارد کنید" if lang == "fa" else "✅ Code sent. Enter code")
+        except Exception as e:
+            await event.reply("❌ خطا: " + str(e)[:100])
+            await client.disconnect()
+            USER_STATE.pop(user_id, None)
+        return
+
+    if step == "code":
+        if len(text) < 4:
+            await event.reply("❌ کد نامعتبر" if lang == "fa" else "❌ Invalid code")
+            return
+        client = state.get("client")
+        phone = state.get("phone")
+        target_admin = state.get("target_admin", user_id)
+        if not client or not phone:
+            USER_STATE.pop(user_id, None)
+            return
+        try:
+            await client.sign_in(phone, text)
+            session_str = client.session.save()
+            phone_clean = phone.replace('+', '').replace(' ', '')
+            filename = phone_clean + ".session"
+            admin_dir = get_admin_sessions_dir(target_admin)
+            path = os.path.join(admin_dir, filename)
+            with open(path, "w", encoding='utf-8') as f:
+                f.write(session_str)
+            clear_user_cache()
+            me = await client.get_me()
+            profile = "✅ اکانت اضافه شد\n👤 " + (me.first_name or '') + " " + (me.last_name or '') + "\n📱 " + phone + "\n🆔 " + str(me.id) + "\n@" + (me.username or 'None')
+            await event.reply(profile)
+            await client.disconnect()
+            USER_STATE.pop(user_id, None)
+        except errors.SessionPasswordNeededError:
+            state["step"] = "password"
+            await event.reply("🔐 رمز دو مرحله‌ای را وارد کنید" if lang == "fa" else "🔐 Enter 2FA password")
+        except errors.PhoneCodeInvalidError:
+            await event.reply("❌ کد اشتباه است" if lang == "fa" else "❌ Invalid code")
+        except errors.PhoneCodeExpiredError:
+            await event.reply("❌ کد منقضی شده" if lang == "fa" else "❌ Code expired")
+            await client.disconnect()
+            USER_STATE.pop(user_id, None)
+        except Exception as e:
+            await event.reply("❌ خطا: " + str(e)[:100])
+            await client.disconnect()
+            USER_STATE.pop(user_id, None)
+        return
+
+    if step == "password":
+        if not text:
+            await event.reply("❌ رمز نامعتبر" if lang == "fa" else "❌ Invalid password")
+            return
+        client = state.get("client")
+        phone = state.get("phone")
+        target_admin = state.get("target_admin", user_id)
+        if not client:
+            USER_STATE.pop(user_id, None)
+            return
+        try:
+            await client.sign_in(password=text)
+            session_str = client.session.save()
+            phone_clean = phone.replace('+', '').replace(' ', '')
+            filename = phone_clean + ".session"
+            admin_dir = get_admin_sessions_dir(target_admin)
+            path = os.path.join(admin_dir, filename)
+            with open(path, "w", encoding='utf-8') as f:
+                f.write(session_str)
+            clear_user_cache()
+            me = await client.get_me()
+            profile = "✅ اکانت اضافه شد\n👤 " + (me.first_name or '') + " " + (me.last_name or '') + "\n📱 " + phone + "\n🆔 " + str(me.id) + "\n@" + (me.username or 'None')
+            await event.reply(profile)
+            await client.disconnect()
+            USER_STATE.pop(user_id, None)
+        except errors.PasswordHashInvalidError:
+            await event.reply("❌ رمز اشتباه است" if lang == "fa" else "❌ Invalid password")
+        except Exception as e:
+            await event.reply("❌ خطا: " + str(e)[:100])
+            await client.disconnect()
+            USER_STATE.pop(user_id, None)
+        return
+
+    if step == "delete_phone":
+        if not text.startswith('+'):
+            await event.reply("❌ شماره باید با + شروع شود" if lang == "fa" else "❌ Number must start with +")
+            return
+        phone_clean = text.replace('+', '').replace(' ', '')
+        target_admin = state.get("target_admin", user_id)
+        admin_dir = get_admin_sessions_dir(target_admin)
+        deleted = False
+        for f in os.listdir(admin_dir):
+            if f == phone_clean + ".session":
+                os.remove(os.path.join(admin_dir, f))
+                deleted = True
+                data_db = load_data()
+                shared = data_db.get("shared_sessions", [])
+                shared = [s for s in shared if not (isinstance(s, dict) and s.get("admin_id") == str(target_admin) and s.get("filename") == phone_clean + ".session")]
+                data_db["shared_sessions"] = shared
+                save_data(data_db)
+        if deleted:
+            clear_user_cache()
+            await event.reply("✅ اکانت " + text + " حذف شد" if lang == "fa" else "✅ Account " + text + " deleted")
+        else:
+            await event.reply("❌ اکانتی یافت نشد" if lang == "fa" else "❌ No account found")
+        USER_STATE.pop(user_id, None)
+        return
+
+    if step == "count":
+        try:
+            count = int(text)
+            sessions = state["sessions"]
+            if count < 1 or count > len(sessions):
+                await event.reply("❌ عدد بین 1 تا " + str(len(sessions)) if lang == "fa" else "❌ Between 1 and " + str(len(sessions)))
+                return
+            state["count"] = count
+            state["selected_sessions"] = sessions[:count]
+            op_type = state.get("type")
+            if op_type == "report_post":
+                state["step"] = "post_links"
+                await event.reply("🔗 لینک پست‌ها را ارسال کنید (1 تا 6 لینک)" if lang == "fa" else "🔗 Enter post links (1-6)")
+            else:
+                state["step"] = "target"
+                await event.reply("🔗 لینک/یوزرنیم هدف را وارد کنید" if lang == "fa" else "🔗 Enter target link/username")
+        except ValueError:
+            await event.reply("❌ عدد وارد کنید" if lang == "fa" else "❌ Enter a number")
+        return
+
+    if step == "post_links":
+        post_links = [link.strip() for link in text.split('\n') if link.strip()]
+        if not post_links or len(post_links) > 6:
+            await event.reply("❌ بین 1 تا 6 لینک" if lang == "fa" else "❌ 1 to 6 links")
+            return
+        state["post_links"] = post_links
+        state["step"] = "delay_time"
+        await event.reply(
+            "⏱ تاخیر بین ریپورت‌ها چند ثانیه باشد؟\nدر چند ثانیه ۱ ریپورت ارسال شود\n\nحداکثر: 10 | پیشنهادی: 4"
+            if lang == "fa" else
+            "⏱ Delay between reports in seconds?\nHow many seconds per 1 report\n\nMax: 10 | Suggested: 4"
+        )
+        return
+
+    if step == "target":
+        target = text.strip()
+        if not target:
+            await event.reply("❌ خالی نباشد" if lang == "fa" else "❌ Not empty")
+            return
+        state["target"] = target
+        state["step"] = "delay_time"
+        await event.reply(
+            "⏱ تاخیر بین ریپورت‌ها چند ثانیه باشد؟\nدر چند ثانیه ۱ ریپورت ارسال شود\n\nحداکثر: 10 | پیشنهادی: 4"
+            if lang == "fa" else
+            "⏱ Delay between reports in seconds?\nHow many seconds per 1 report\n\nMax: 10 | Suggested: 4"
+        )
+        return
+
+    if step == "delay_time":
+        try:
+            delay_seconds = int(text)
+            if delay_seconds < 1 or delay_seconds > 10:
+                await event.reply("❌ عدد باید بین 1 تا 10 ثانیه باشد" if lang == "fa" else "❌ Number must be between 1 and 10 seconds")
+                return
+            state["delay_seconds"] = delay_seconds
+            state["step"] = "join_question"
+            await event.reply("❓ اکانت‌ها ابتدا جوین شوند؟" if lang == "fa" else "❓ Should accounts join first?",
+                             buttons=join_question_keyboard(lang))
+        except ValueError:
+            await event.reply("❌ عدد وارد کنید" if lang == "fa" else "❌ Enter a number")
+        return
+
+    if step == "count_per_account":
+        try:
+            cnt = int(text)
+            if cnt < 1 or cnt > 50:
+                await event.reply("❌ عدد بین 1 تا 50" if lang == "fa" else "❌ Between 1 and 50")
+                return
+            state["count_per_account"] = cnt
+            state["step"] = "custom_reason"
+            await event.reply("📝 متن دلخواه (یا /skip)" if lang == "fa" else "📝 Custom message (or /skip)")
+        except ValueError:
+            await event.reply("❌ عدد وارد کنید" if lang == "fa" else "❌ Enter a number")
+        return
+
+    if step == "custom_reason":
+        if text == "/skip":
+            reason_key = state.get("reason_key", "1")
+            text = REPORT_REASONS[reason_key][2]
+        state["custom_reason"] = text
+        num_accounts = len(state.get("selected_sessions", []))
+        cnt = state.get("count_per_account", 1)
+        targets = state.get("post_links", [state.get("target", "")])
+        delay_seconds = state.get("delay_seconds", 4)
+        est_time = calculate_estimated_time(num_accounts, cnt, len(targets), delay_seconds)
+        time_str = format_time(est_time)
+        await event.reply(
+            "🚀 شروع عملیات ریپورت...\n⏱ زمان تقریبی: " + time_str +
+            "\n👥 اکانت‌ها: " + str(num_accounts) +
+            "\n🔢 ریپورت/اکانت: " + str(cnt) +
+            "\n⏱ تاخیر بین ریپورت‌ها: " + str(delay_seconds) + " ثانیه\n\n📊 هر 5 دقیقه گزارش پیشرفت دریافت می‌کنید"
+            if lang == "fa" else
+            "🚀 Starting report operation...\n⏱ Estimated time: " + time_str +
+            "\n👥 Accounts: " + str(num_accounts) +
+            "\n🔢 Reports/Account: " + str(cnt) +
+            "\n⏱ Delay between reports: " + str(delay_seconds) + " seconds\n\n📊 You will receive progress updates every 5 minutes",
+            buttons=cancel_keyboard(lang)
+        )
+        await execute_report_operation(event, state, user_id, lang)
+        USER_STATE.pop(user_id, None)
+        return
+
+async def execute_report_operation(event, state, user_id, lang):
+    sessions = state["selected_sessions"]
+    op_type = state.get("type")
+    reason_key = state.get("reason_key", "1")
+    reason_name, reason_obj, default_msg = REPORT_REASONS[reason_key]
+    custom_msg = state.get("custom_reason", default_msg)
+    count_per_account = state.get("count_per_account", 1)
+    delay_seconds = state.get("delay_seconds", 4)
+    should_join = state.get("should_join", False)
+
+    total_success = 0
+    total_fail = 0
+    errors_list = []
+    success_accounts = []
+    fail_accounts = []
+    operation_start = datetime.now()
+    last_progress_update = operation_start
+    last_group_update = operation_start
+
+    ACTIVE_OPERATIONS[user_id] = True
+    op_id = gen_op_id()
+    target_display = state.get('target', 'Multiple posts')
+    group_msg_id = await send_report_to_group(event.client, user_id, target_display, reason_name, total_success, total_fail, lang, op_id)
+    REPORT_OPERATIONS[op_id] = {
+        "user_id": user_id, "success_accounts": success_accounts,
+        "fail_accounts": fail_accounts, "lang": lang
+    }
+
+    if op_type == "report_post":
+        target_links = state.get("post_links", [])
     else:
-        await update.message.reply_text("از دکمه‌ها استفاده کن.")
+        target_links = [state.get("target", "")]
 
+    for target_idx, target in enumerate(target_links):
+        for session_idx, (admin_id_str, filename) in enumerate(sessions):
+            if not ACTIVE_OPERATIONS.get(user_id, False):
+                await event.reply("🛑 عملیات لغو شد" if lang == "fa" else "🛑 Operation cancelled")
+                if group_msg_id:
+                    try:
+                        await event.client.edit_message(
+                            REPORT_GROUP_ID, group_msg_id,
+                            "🛑 **عملیات لغو شد**\n\n"
+                            "👤 کاربر: `" + str(user_id) + "`\n"
+                            "🎯 مقصد: `" + str(target_display) + "`\n"
+                            "✅ موفق: " + str(total_success) + "\n"
+                            "❌ ناموفق: " + str(total_fail) + "\n\n"
+                            "🛑 لغو شده توسط کاربر یا مالک"
+                        )
+                    except:
+                        pass
+                ACTIVE_OPERATIONS[user_id] = False
+                return
 
-# =========================================================
-#                     Setup
-# =========================================================
+            path = os.path.join(ADMIN_SESSIONS_DIR, admin_id_str, filename)
+            phone_disp = filename.replace('.session', '')
+            try:
+                with open(path, 'r') as f:
+                    session_str = f.read().strip()
+                if not session_str:
+                    total_fail += 1
+                    fail_accounts.append(phone_disp + " (خالی)")
+                    continue
+                client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+                await client.connect()
+                if not await client.is_user_authorized():
+                    total_fail += 1
+                    fail_accounts.append(phone_disp + " (غیرمجاز)")
+                    await client.disconnect()
+                    continue
+                try:
+                    entity = await resolve_entity(client, target, op_type)
+                    if entity:
+                        if should_join and op_type in ["report", "report_post"]:
+                            await join_channel_smart(client, entity)
+                            await asyncio.sleep(random.uniform(1, 3))
+                        s, f = await perform_real_report(client, entity, reason_obj, custom_msg, count_per_account, delay_seconds)
+                        total_success += s
+                        total_fail += f
+                        if s > 0:
+                            success_accounts.append(phone_disp)
+                        else:
+                            fail_accounts.append(phone_disp)
+                        data_db = load_data()
+                        data_db["total_reports"] = data_db.get("total_reports", 0) + s
+                        save_data(data_db)
+                    else:
+                        total_fail += 1
+                        fail_accounts.append(phone_disp + " (هدف یافت نشد)")
+                        errors_list.append(filename + ": Entity not found")
+                except Exception as e:
+                    total_fail += 1
+                    fail_accounts.append(phone_disp + " (خطا)")
+                    errors_list.append(filename + ": " + str(e)[:50])
+                    logger.error("Session " + filename + " error: " + str(e))
+                await client.disconnect()
+                await asyncio.sleep(random.uniform(2, 5))
+            except Exception as e:
+                total_fail += 1
+                fail_accounts.append(phone_disp + " (خطا فایل)")
+                errors_list.append(filename + ": " + str(e)[:50])
 
-application = Application.builder().token(BOT_TOKEN).build()
-application.add_handler(CommandHandler("start", start))
-application.add_handler(CommandHandler("cancel", cancel))
-application.add_handler(CallbackQueryHandler(button_handler))
-application.add_handler(MessageHandler(filters.PHOTO, message_handler))
-application.add_handler(MessageHandler(filters.Document.ALL, message_handler))
-application.add_handler(MessageHandler(filters.VIDEO, message_handler))
-application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, message_handler))
+            now = datetime.now()
+            if (now - last_group_update).total_seconds() >= 30:
+                if group_msg_id:
+                    await update_report_group_msg(event.client, group_msg_id, user_id, target_display, reason_name, total_success, total_fail)
+                    last_group_update = now
+            if (now - last_progress_update).total_seconds() >= 300:
+                elapsed = now - operation_start
+                total_accounts = len(sessions) * len(target_links)
+                processed_accounts = (target_idx * len(sessions)) + session_idx + 1
+                progress_percent = int(processed_accounts * 100 / total_accounts) if total_accounts > 0 else 0
+                progress_msg = (
+                    "📊 **گزارش پیشرفت**\n⏱ زمان سپری شده: " + format_time(int(elapsed.total_seconds())) +
+                    "\n📈 پیشرفت: " + str(progress_percent) + "%" +
+                    "\n✅ ریپورت موفق: " + str(total_success) +
+                    "\n❌ ریپورت ناموفق: " + str(total_fail) +
+                    "\n👥 اکانت‌های پردازش شده: " + str(processed_accounts) + "/" + str(total_accounts)
+                    if lang == "fa" else
+                    "📊 **Progress Report**\n⏱ Elapsed: " + format_time(int(elapsed.total_seconds())) +
+                    "\n📈 Progress: " + str(progress_percent) + "%" +
+                    "\n✅ Success: " + str(total_success) +
+                    "\n❌ Failed: " + str(total_fail) +
+                    "\n👥 Processed: " + str(processed_accounts) + "/" + str(total_accounts)
+                )
+                await event.reply(progress_msg, buttons=cancel_keyboard(lang))
+                last_progress_update = now
 
+    total_time = datetime.now() - operation_start
+    result = (
+        "📊 **عملیات ریپورت پایان یافت**\n\n🎯 هدف: " + state.get('target', 'Multiple posts') +
+        "\n📝 دلیل: " + reason_name +
+        "\n👥 اکانت‌ها: " + str(len(sessions)) +
+        "\n🔢 ریپورت/اکانت: " + str(count_per_account) +
+        "\n✅ موفق: " + str(total_success) +
+        "\n❌ ناموفق: " + str(total_fail) +
+        "\n⏱ زمان کل: " + format_time(int(total_time.total_seconds()))
+        if lang == "fa" else
+        "📊 **Report Operation Complete**\n\n🎯 Target: " + state.get('target', 'Multiple posts') +
+        "\n📝 Reason: " + reason_name +
+        "\n👥 Accounts: " + str(len(sessions)) +
+        "\n🔢 Reports/Account: " + str(count_per_account) +
+        "\n✅ Success: " + str(total_success) +
+        "\n❌ Failed: " + str(total_fail) +
+        "\n⏱ Total Time: " + format_time(int(total_time.total_seconds()))
+    )
+    if errors_list and len(errors_list) <= 5:
+        result += "\n\n⚠️ خطاها:\n" + "\n".join(errors_list[:5]) if lang == "fa" else "\n\n⚠️ Errors:\n" + "\n".join(errors_list[:5])
+    REPORT_OPERATIONS[op_id] = {
+        "user_id": user_id, "success_accounts": success_accounts,
+        "fail_accounts": fail_accounts, "lang": lang
+    }
+    await event.reply(result, buttons=result_details_keyboard(lang, op_id))
+    if group_msg_id:
+        try:
+            final_text = (
+                "📊 **گزارش عملیات ریپورت** ✅ (پایان یافت)\n\n"
+                "👤 کاربر: `" + str(user_id) + "`\n"
+                "🎯 مقصد: `" + str(target_display) + "`\n"
+                "📝 دلیل: " + reason_name + "\n"
+                "✅ موفق: " + str(total_success) + "\n"
+                "❌ ناموفق: " + str(total_fail) + "\n"
+                "⏱ زمان: " + format_time(int(total_time.total_seconds()))
+            )
+            await event.client.edit_message(REPORT_GROUP_ID, group_msg_id, final_text, buttons=None)
+        except Exception as e:
+            logger.error("Final group update error: " + str(e))
+    if not is_owner(user_id):
+        for owner_id in OWNER_IDS:
+            try:
+                await event.client.send_message(
+                    owner_id,
+                    "📢 **گزارش ریپورت**\n\n👤 ادمین: " + str(user_id) +
+                    "\n🎯 هدف: " + state.get('target', 'Multiple posts') +
+                    "\n📝 دلیل: " + reason_name +
+                    "\n👥 تعداد اکانت: " + str(len(sessions)) +
+                    "\n✅ موفق: " + str(total_success) +
+                    "\n❌ ناموفق: " + str(total_fail) +
+                    "\n⏱ زمان: " + format_time(int(total_time.total_seconds()))
+                )
+            except:
+                pass
+    ACTIVE_OPERATIONS[user_id] = False
+
+async def support_action_handler(event):
+    data_str = event.data.decode('utf-8')
+    user_id = event.sender_id
+
+    if data_str.startswith("sup_block_"):
+        if not is_owner(user_id):
+            await event.answer("⛔ Unauthorized", alert=True)
+            return
+        target = int(data_str.replace("sup_block_", ""))
+        data_db = load_data()
+        data_db.setdefault("blocked", [])
+        if target not in data_db["blocked"]:
+            data_db["blocked"].append(target)
+            save_data(data_db)
+        await event.answer("🚫 کاربر بلاک شد", alert=True)
+        try:
+            await event.edit(event.message.text + "\n\n🚫 بلاک شده")
+        except:
+            pass
+        return
+
+    if data_str.startswith("sup_reply_"):
+        if not is_owner(user_id):
+            await event.answer("⛔ Unauthorized", alert=True)
+            return
+        target = int(data_str.replace("sup_reply_", ""))
+        USER_STATE[user_id] = {"action": "reply_user", "step": "waiting_reply", "target_user": target}
+        await event.answer("✍️ پاسخ خود را بنویسید و ارسال کنید", alert=True)
+        return
+
+async def main():
+    bot = TelegramClient("bot_session", API_ID, API_HASH)
+    await bot.start(bot_token=BOT_TOKEN)
+    logger.info("Bot started")
+
+    bot.add_event_handler(start_handler, events.NewMessage(pattern=r'/start(?: (.+))?'))
+    bot.add_event_handler(callback_handler, events.CallbackQuery())
+    bot.add_event_handler(support_action_handler, events.CallbackQuery(pattern=r'^(sup_block_|sup_reply_)'))
+    bot.add_event_handler(message_handler, events.NewMessage(func=lambda e: e.is_private and not e.text.startswith('/')))
+
+    logger.info("SHIKH REPORTER is running...")
+    await bot.run_until_disconnected()
 
 if __name__ == "__main__":
-    application.run_polling()
+    asyncio.run(main())
