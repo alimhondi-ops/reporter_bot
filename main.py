@@ -4,8 +4,7 @@ import smtplib
 import json
 import logging
 import random
-import hashlib
-import time as time_module
+import sqlite3
 from email.mime.text import MIMEText
 from datetime import datetime, timedelta
 import pytz
@@ -14,7 +13,11 @@ from telethon import TelegramClient, events, Button, errors
 from telethon.sessions import StringSession
 from telethon.tl.functions.account import ReportPeerRequest
 from telethon.tl.functions.channels import JoinChannelRequest, LeaveChannelRequest
-from telethon.tl.functions.messages import ReportRequest, CheckChatInviteRequest
+from telethon.tl.functions.messages import (
+    ReportRequest,
+    CheckChatInviteRequest,
+    ImportChatInviteRequest,
+)
 from telethon.tl.types import (
     InputReportReasonSpam,
     InputReportReasonViolence,
@@ -31,7 +34,9 @@ from telethon.tl.types import (
     InputPeerEmpty,
     PeerChannel,
     PeerChat,
-    PeerUser
+    PeerUser,
+    ChatInvite,
+    ChatInviteAlready,
 )
 
 # ====== کانفیگ ======
@@ -43,16 +48,20 @@ OWNER_IDS = [9188314856]
 
 REPORT_GROUP_ID = -1005979843911
 
-DATA_FILE = "datadfasr.json"
-ADMIN_SESSIONS_DIR = "admin_sessiorns1"
-INSTAGRAM_SESSIONS_DIR = "instagram_sessions"
+# ====== مسیرهای دائمی روی Volume ======
+BASE_DIR = os.environ.get("DATA_DIR", "/data")
+DATA_FILE = os.path.join(BASE_DIR, "datadfasr.json")
+DB_FILE = os.path.join(BASE_DIR, "bot.db")
+ADMIN_SESSIONS_DIR = os.path.join(BASE_DIR, "admin_sessiorns1")
+INSTAGRAM_SESSIONS_DIR = os.path.join(BASE_DIR, "instagram_sessions")
 ACTIVE_OPERATIONS = {}
 
+os.makedirs(BASE_DIR, exist_ok=True)
 os.makedirs(ADMIN_SESSIONS_DIR, exist_ok=True)
 os.makedirs(INSTAGRAM_SESSIONS_DIR, exist_ok=True)
 
 # ====== لاگینگ ======
-handler = logging.FileHandler('botreport.log', encoding='utf-8')
+handler = logging.FileHandler(os.path.join(BASE_DIR, "botreport.log"), encoding='utf-8')
 handler.setLevel(logging.DEBUG)
 formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 handler.setFormatter(formatter)
@@ -119,53 +128,145 @@ DEFAULT_DATA = {
 
 
 # ============================================================
-# ==================== DATA LAYER ============================
+# ==================== DATABASE LAYER ========================
 # ============================================================
 
-def load_data():
+def get_db():
+    conn = sqlite3.connect(DB_FILE)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    conn = get_db()
+    c = conn.cursor()
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS kv (
+        key TEXT PRIMARY KEY,
+        value TEXT
+    );
+    CREATE TABLE IF NOT EXISTS users (
+        user_id TEXT PRIMARY KEY,
+        lang TEXT,
+        added_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS admins (
+        user_id TEXT PRIMARY KEY,
+        expires TEXT,
+        activated TEXT
+    );
+    CREATE TABLE IF NOT EXISTS blocked (
+        user_id TEXT PRIMARY KEY
+    );
+    CREATE TABLE IF NOT EXISTS sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        admin_id TEXT,
+        phone TEXT,
+        session_str TEXT,
+        created_at TEXT,
+        UNIQUE(admin_id, phone)
+    );
+    CREATE TABLE IF NOT EXISTS ig_sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT UNIQUE,
+        session_json TEXT,
+        created_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS support_tickets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT,
+        msg TEXT,
+        status TEXT,
+        created_at TEXT
+    );
+    """)
+    conn.commit()
+    conn.close()
+
+
+init_db()
+
+
+def _migrate_json_to_db():
     if not os.path.exists(DATA_FILE):
-        data = DEFAULT_DATA.copy()
-        save_data(data)
-        return data
+        return
     try:
         with open(DATA_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
     except:
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
-    for key, value in DEFAULT_DATA.items():
-        if key not in data:
-            if isinstance(value, list):
-                data[key] = []
-            elif isinstance(value, dict):
-                data[key] = {}
-            else:
-                data[key] = value
+        return
+    conn = get_db()
+    c = conn.cursor()
+    for uid in data.get("users", []):
+        c.execute(
+            "INSERT OR IGNORE INTO users(user_id, lang, added_at) VALUES (?,?,?)",
+            (str(uid), data.get("user_lang", {}).get(str(uid), "fa"), datetime.now().isoformat()),
+        )
+    for uid_str, info in data.get("admins", {}).items():
+        exp = info.get("expires")
+        act = info.get("activated")
+        if isinstance(exp, datetime):
+            exp = exp.isoformat()
+        if isinstance(act, datetime):
+            act = act.isoformat()
+        c.execute(
+            "INSERT OR REPLACE INTO admins(user_id, expires, activated) VALUES (?,?,?)",
+            (uid_str, exp or "", act or ""),
+        )
+    for uid in data.get("blocked", []):
+        c.execute("INSERT OR IGNORE INTO blocked(user_id) VALUES (?)", (str(uid),))
+    for k in ("total_reports", "send_today", "send_week", "today_date", "week_number", "bot_status", "global_smtp_status"):
+        if k in data:
+            c.execute("INSERT OR REPLACE INTO kv(key, value) VALUES (?,?)", (k, json.dumps(data.get(k))))
+    conn.commit()
+    conn.close()
+    logger.info("Migrated JSON data to SQLite")
 
-    def safe_list(k):
-        if not isinstance(data.get(k), list):
-            data[k] = []
 
-    def safe_dict(k):
-        if not isinstance(data.get(k), dict):
-            data[k] = {}
+_migrate_json_to_db()
 
-    for k in ("users", "blocked", "force_channels", "shared_sessions"):
-        safe_list(k)
-    for k in ("admin_data", "admins", "user_lang", "last_report_time", "support_tickets", "active_report_group_msg"):
-        safe_dict(k)
 
-    for k in ("send_today", "send_week", "total_reports"):
-        if not isinstance(data.get(k), int):
-            data[k] = 0
-    for k in ("today_date", "week_number"):
-        if not isinstance(data.get(k), str):
-            data[k] = ""
-    if data.get("global_smtp_status") not in ("on", "off"):
-        data["global_smtp_status"] = "on"
-    if data.get("bot_status") not in ("on", "off"):
-        data["bot_status"] = "on"
+def load_data():
+    conn = get_db()
+    c = conn.cursor()
+    data = dict(DEFAULT_DATA)
+    data["admins"] = {}
+    data["admin_data"] = {}
+    data["user_lang"] = {}
+
+    for row in c.execute("SELECT key, value FROM kv"):
+        try:
+            data[row["key"]] = json.loads(row["value"])
+        except:
+            data[row["key"]] = row["value"]
+
+    for row in c.execute("SELECT user_id, lang FROM users"):
+        uid = int(row["user_id"]) if str(row["user_id"]).isdigit() else row["user_id"]
+        data["users"].append(uid)
+        if row["lang"]:
+            data["user_lang"][row["user_id"]] = row["lang"]
+
+    for row in c.execute("SELECT user_id, expires, activated FROM admins"):
+        data["admins"][row["user_id"]] = {
+            "expires": row["expires"] or datetime.now(pytz.timezone('Asia/Tehran')).isoformat(),
+            "activated": row["activated"] or datetime.now(pytz.timezone('Asia/Tehran')).isoformat(),
+        }
+
+    for row in c.execute("SELECT user_id FROM blocked"):
+        uid = int(row["user_id"]) if str(row["user_id"]).isdigit() else row["user_id"]
+        data["blocked"].append(uid)
+    conn.close()
+
+    # بخش‌های غیرساختاری از JSON
+    if os.path.exists(DATA_FILE):
+        try:
+            with open(DATA_FILE, "r", encoding="utf-8") as f:
+                old = json.load(f)
+            for k in ("admin_data", "shared_sessions", "force_channels", "support_tickets", "active_report_group_msg", "last_report_time"):
+                if k in old:
+                    data[k] = old[k]
+        except:
+            pass
 
     if "admins" in data:
         for uid_str in list(data["admins"].keys()):
@@ -182,31 +283,62 @@ def load_data():
                     info["activated"] = datetime.now(pytz.timezone('Asia/Tehran'))
 
     for uid_str in data.get("admins", {}):
-        data.setdefault("admin_data", {}).setdefault(uid_str, {
-            "smtp": [], "active_senders": [], "recipients": []
-        })
-
+        data.setdefault("admin_data", {}).setdefault(uid_str, {"smtp": [], "active_senders": [], "recipients": []})
     for oid in OWNER_IDS:
-        data.setdefault("admin_data", {}).setdefault(str(oid), {
-            "smtp": [], "active_senders": [], "recipients": []
-        })
-
+        data.setdefault("admin_data", {}).setdefault(str(oid), {"smtp": [], "active_senders": [], "recipients": []})
     return data
 
 
 def save_data(data):
-    data_to_save = data.copy()
-    if "admins" in data_to_save:
-        admins_copy = {}
-        for uid_str, info in data_to_save["admins"].items():
-            info_copy = info.copy()
-            if isinstance(info_copy.get("expires"), datetime):
-                info_copy["expires"] = info_copy["expires"].isoformat()
-            if isinstance(info_copy.get("activated"), datetime):
-                info_copy["activated"] = info_copy["activated"].isoformat()
-            admins_copy[uid_str] = info_copy
-        data_to_save["admins"] = admins_copy
+    conn = get_db()
+    c = conn.cursor()
     try:
+        for uid in data.get("users", []):
+            lang = data.get("user_lang", {}).get(str(uid), "fa")
+            c.execute(
+                "INSERT OR IGNORE INTO users(user_id, lang, added_at) VALUES (?,?,?)",
+                (str(uid), lang, datetime.now().isoformat()),
+            )
+            c.execute("UPDATE users SET lang=? WHERE user_id=?", (lang, str(uid)))
+
+        for uid_str, info in data.get("admins", {}).items():
+            exp = info.get("expires")
+            act = info.get("activated")
+            if isinstance(exp, datetime):
+                exp = exp.isoformat()
+            if isinstance(act, datetime):
+                act = act.isoformat()
+            c.execute(
+                "INSERT OR REPLACE INTO admins(user_id, expires, activated) VALUES (?,?,?)",
+                (uid_str, exp or "", act or ""),
+            )
+
+        c.execute("DELETE FROM blocked")
+        for uid in data.get("blocked", []):
+            c.execute("INSERT OR IGNORE INTO blocked(user_id) VALUES (?)", (str(uid),))
+
+        for k in ("total_reports", "send_today", "send_week", "today_date", "week_number", "bot_status", "global_smtp_status"):
+            if k in data:
+                c.execute("INSERT OR REPLACE INTO kv(key, value) VALUES (?,?)", (k, json.dumps(data.get(k))))
+        conn.commit()
+    except Exception as e:
+        logger.error("save_data db error: " + str(e))
+        conn.rollback()
+    finally:
+        conn.close()
+
+    try:
+        data_to_save = data.copy()
+        if "admins" in data_to_save:
+            admins_copy = {}
+            for uid_str, info in data_to_save["admins"].items():
+                info_copy = info.copy()
+                if isinstance(info_copy.get("expires"), datetime):
+                    info_copy["expires"] = info_copy["expires"].isoformat()
+                if isinstance(info_copy.get("activated"), datetime):
+                    info_copy["activated"] = info_copy["activated"].isoformat()
+                admins_copy[uid_str] = info_copy
+            data_to_save["admins"] = admins_copy
         with open(DATA_FILE, "w", encoding="utf-8") as f:
             json.dump(data_to_save, f, ensure_ascii=False, indent=4)
     except:
@@ -238,8 +370,7 @@ def can_telegram_reporter(user_id):
 
 
 def get_user_lang(user_id):
-    data = load_data()
-    return data.get("user_lang", {}).get(str(user_id), None)
+    return load_data().get("user_lang", {}).get(str(user_id), None)
 
 
 def set_user_lang(user_id, lang):
@@ -269,16 +400,83 @@ def get_admin_sessions_dir(admin_id):
     return d
 
 
+def save_telegram_session(admin_id, phone_clean, session_str):
+    conn = get_db()
+    c = conn.cursor()
+    c.execute(
+        "INSERT OR REPLACE INTO sessions(admin_id, phone, session_str, created_at) VALUES (?,?,?,?)",
+        (str(admin_id), phone_clean, session_str, datetime.now().isoformat()),
+    )
+    conn.commit()
+    conn.close()
+    admin_dir = get_admin_sessions_dir(admin_id)
+    path = os.path.join(admin_dir, phone_clean + ".session")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(session_str)
+
+
+def delete_telegram_session(admin_id, phone_clean):
+    conn = get_db()
+    c = conn.cursor()
+    c.execute("DELETE FROM sessions WHERE admin_id=? AND phone=?", (str(admin_id), phone_clean))
+    conn.commit()
+    conn.close()
+    admin_dir = get_admin_sessions_dir(admin_id)
+    path = os.path.join(admin_dir, phone_clean + ".session")
+    if os.path.exists(path):
+        try:
+            os.remove(path)
+        except:
+            pass
+
+
 def get_all_sessions():
     sessions = []
+    seen = set()
+    try:
+        conn = get_db()
+        c = conn.cursor()
+        for row in c.execute("SELECT admin_id, phone FROM sessions"):
+            key = (str(row["admin_id"]), row["phone"] + ".session")
+            if key not in seen:
+                seen.add(key)
+                sessions.append(key)
+        conn.close()
+    except:
+        pass
     if os.path.exists(ADMIN_SESSIONS_DIR):
         for admin_id_str in os.listdir(ADMIN_SESSIONS_DIR):
             admin_dir = os.path.join(ADMIN_SESSIONS_DIR, admin_id_str)
             if os.path.isdir(admin_dir):
                 for f in os.listdir(admin_dir):
                     if f.endswith('.session'):
-                        sessions.append((admin_id_str, f))
+                        key = (admin_id_str, f)
+                        if key not in seen:
+                            seen.add(key)
+                            sessions.append(key)
     return sessions
+
+
+def read_telegram_session(admin_id, filename):
+    phone_clean = filename.replace(".session", "")
+    try:
+        conn = get_db()
+        c = conn.cursor()
+        row = c.execute(
+            "SELECT session_str FROM sessions WHERE admin_id=? AND phone=?",
+            (str(admin_id), phone_clean),
+        ).fetchone()
+        conn.close()
+        if row and row["session_str"]:
+            return row["session_str"].strip()
+    except:
+        pass
+    path = os.path.join(ADMIN_SESSIONS_DIR, str(admin_id), filename)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except:
+        return ""
 
 
 def get_user_sessions(user_id, force_refresh=False):
@@ -305,6 +503,66 @@ def clear_user_cache(user_id=None):
         for attr in list(get_user_sessions.__dict__.keys()):
             if attr.startswith("session_cache_"):
                 delattr(get_user_sessions, attr)
+
+
+def save_ig_session_db(username, session_json):
+    conn = get_db()
+    c = conn.cursor()
+    c.execute(
+        "INSERT OR REPLACE INTO ig_sessions(username, session_json, created_at) VALUES (?,?,?)",
+        (username, session_json, datetime.now().isoformat()),
+    )
+    conn.commit()
+    conn.close()
+
+
+def delete_ig_session_db(username):
+    conn = get_db()
+    c = conn.cursor()
+    c.execute("DELETE FROM ig_sessions WHERE username=?", (username,))
+    conn.commit()
+    conn.close()
+
+
+def get_ig_sessions():
+    sessions = []
+    try:
+        conn = get_db()
+        c = conn.cursor()
+        for row in c.execute("SELECT username FROM ig_sessions"):
+            sessions.append(row["username"] + ".json")
+        conn.close()
+    except:
+        pass
+    if os.path.exists(INSTAGRAM_SESSIONS_DIR):
+        for f in os.listdir(INSTAGRAM_SESSIONS_DIR):
+            if f.endswith(".json") and f not in sessions:
+                sessions.append(f)
+    return sessions
+
+
+def load_ig_session(filename):
+    username = filename.replace(".json", "")
+    try:
+        conn = get_db()
+        c = conn.cursor()
+        row = c.execute("SELECT session_json FROM ig_sessions WHERE username=?", (username,)).fetchone()
+        conn.close()
+        if row and row["session_json"]:
+            return json.loads(row["session_json"])
+    except:
+        pass
+    path = os.path.join(INSTAGRAM_SESSIONS_DIR, filename)
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_ig_session(filename, data):
+    username = filename.replace(".json", "")
+    save_ig_session_db(username, json.dumps(data, ensure_ascii=False))
+    path = os.path.join(INSTAGRAM_SESSIONS_DIR, filename)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
 
 USER_STATE = {}
@@ -378,50 +636,93 @@ def format_time(seconds):
 # ==================== TELEGRAM REPORT CORE ==================
 # ============================================================
 
+def _extract_invite_hash(target: str):
+    if not target:
+        return None
+    t = target.strip()
+    if "joinchat/" in t:
+        return t.split("joinchat/")[-1].split("?")[0].strip("/")
+    if "/+" in t:
+        return t.split("/+")[-1].split("?")[0].strip("/")
+    if t.startswith("+"):
+        return t[1:].strip("/")
+    return None
+
+
 async def resolve_entity(client, target, op_type="report"):
     try:
         target = target.strip()
 
-        if target.startswith("@"):
+        # @username
+        if target.startswith("@") and " " not in target:
             try:
-                entity = await client.get_entity(target)
-                return entity
+                return await client.get_entity(target)
             except:
                 try:
-                    entity = await client.get_input_entity(target)
-                    return entity
+                    return await client.get_input_entity(target)
                 except:
                     return None
 
-        if "t.me" in target or "telegram.me" in target:
+        # لینک دعوت خصوصی
+        if "t.me/+" in target or "telegram.me/+" in target or "joinchat" in target or target.startswith("+"):
+            invite_hash = _extract_invite_hash(target)
+            if not invite_hash:
+                return None
+            try:
+                result = await client(CheckChatInviteRequest(invite_hash))
+                chat = getattr(result, "chat", None) or getattr(result, "channel", None)
+                if chat:
+                    try:
+                        return await client.get_input_entity(chat)
+                    except:
+                        return chat
+                peer = getattr(result, "peer", None)
+                if peer:
+                    try:
+                        return await client.get_entity(peer)
+                    except:
+                        return peer
+                # ChatInvite (هنوز عضو نیستیم) -> برای ریپورت برمی‌گردونیم None تا join بشه
+                return None
+            except errors.InviteHashExpiredError:
+                return None
+            except errors.InviteHashInvalidError:
+                return None
+            except Exception as e:
+                logger.error("invite resolve error: " + str(e))
+                return None
+
+        # لینک t.me/username یا t.me/username/123 یا t.me/c/...
+        if "t.me/" in target or "telegram.me/" in target:
             clean = target.replace("https://", "").replace("http://", "")
             clean = clean.replace("t.me/", "").replace("telegram.me/", "")
-            if "/" in clean:
-                parts = clean.split("/")
-                channel_username = parts[0]
+            clean = clean.split("?")[0].strip("/")
+            parts = clean.split("/")
+            if parts and parts[0] == "c" and len(parts) >= 2:
                 try:
-                    entity = await client.get_entity("@" + channel_username)
-                    return entity
+                    return await client.get_entity(int("-100" + parts[1]))
                 except:
                     return None
-            else:
+            username = parts[0] if parts else ""
+            if username and not username.startswith("+"):
                 try:
-                    entity = await client.get_entity("@" + clean)
-                    return entity
+                    return await client.get_entity("@" + username)
                 except:
-                    return None
+                    try:
+                        return await client.get_input_entity("@" + username)
+                    except:
+                        return None
+            return None
 
-        if "joinchat" in target or "+" in target:
+        # آیدی عددی خالص
+        if target.lstrip("-").isdigit():
             try:
-                result = await client(CheckChatInviteRequest(target))
-                if result.chat:
-                    return result.chat
+                return await client.get_entity(int(target))
             except:
                 return None
 
         try:
-            entity = await client.get_entity(target)
-            return entity
+            return await client.get_entity(target)
         except:
             return None
 
@@ -430,38 +731,129 @@ async def resolve_entity(client, target, op_type="report"):
         return None
 
 
+async def join_channel_smart(client, target_or_entity):
+    """جوین هوشمند: هم لینک + / joinchat هم username/entity"""
+    try:
+        if isinstance(target_or_entity, str) and (
+            "+" in target_or_entity or "joinchat" in target_or_entity or target_or_entity.startswith("+")
+        ):
+            invite_hash = _extract_invite_hash(target_or_entity)
+            if invite_hash:
+                # اول ببین عضو هست یا نه
+                try:
+                    res = await client(CheckChatInviteRequest(invite_hash))
+                    chat = getattr(res, "chat", None) or getattr(res, "channel", None)
+                    if chat:
+                        return True
+                except:
+                    pass
+                # جوین شو
+                try:
+                    await client(ImportChatInviteRequest(invite_hash))
+                    await asyncio.sleep(random.uniform(1, 3))
+                    return True
+                except errors.UserAlreadyParticipantError:
+                    return True
+                except errors.InviteRequestSentError:
+                    return True
+                except errors.FloodWaitError as e:
+                    if e.seconds < 60:
+                        await asyncio.sleep(e.seconds)
+                        try:
+                            await client(ImportChatInviteRequest(invite_hash))
+                            return True
+                        except:
+                            return False
+                    return False
+                except Exception as e:
+                    logger.error("import invite error: " + str(e))
+                    return False
+
+        # کانال عمومی / entity
+        await client(JoinChannelRequest(target_or_entity))
+        await asyncio.sleep(random.uniform(1, 3))
+        return True
+    except errors.UserAlreadyParticipantError:
+        return True
+    except errors.InviteRequestSentError:
+        return True
+    except errors.FloodWaitError as e:
+        if e.seconds < 60:
+            await asyncio.sleep(e.seconds)
+            try:
+                await client(JoinChannelRequest(target_or_entity))
+                return True
+            except:
+                return False
+        return False
+    except:
+        return False
+
+
+async def resolve_after_join(client, target, op_type="report"):
+    """اگه لینک خصوصی بود: جوین شو، بعد resolve کن"""
+    is_private = isinstance(target, str) and (
+        "+" in target or "joinchat" in target or target.startswith("+")
+    )
+    if is_private:
+        joined = await join_channel_smart(client, target)
+        if not joined:
+            logger.warning("join failed for " + str(target))
+        await asyncio.sleep(random.uniform(1, 2))
+    entity = await resolve_entity(client, target, op_type)
+    if entity is None and is_private:
+        # یه بار دیگه بعد از جوین تلاش کن
+        invite_hash = _extract_invite_hash(target)
+        if invite_hash:
+            try:
+                res = await client(CheckChatInviteRequest(invite_hash))
+                chat = getattr(res, "chat", None) or getattr(res, "channel", None)
+                if chat:
+                    try:
+                        entity = await client.get_input_entity(chat)
+                    except:
+                        entity = chat
+            except:
+                pass
+    return entity
+
+
 async def perform_real_report(client, entity, reason, message, count=1, delay_seconds=5):
-    """نسخه تقویت‌شده — retry هوشمند، fallback، flood handling"""
     successes = 0
     failures = 0
-    retries = 0
     max_retries = 3
 
     if not entity:
         return 0, 1
 
     try:
-        try:
-            input_peer = await client.get_input_entity(entity)
-        except:
-            entity = await client.get_entity(entity)
-            input_peer = await client.get_input_entity(entity)
+        if isinstance(entity, (InputPeerChannel, InputPeerChat, InputPeerUser)):
+            input_peer = entity
+        elif isinstance(entity, str) and ("+" in entity or "joinchat" in entity or entity.startswith("+")):
+            invite_hash = _extract_invite_hash(entity)
+            if not invite_hash:
+                return 0, 1
+            res = await client(CheckChatInviteRequest(invite_hash))
+            chat = getattr(res, "chat", None) or getattr(res, "channel", None)
+            if not chat:
+                return 0, 1
+            input_peer = await client.get_input_entity(chat)
+        else:
+            try:
+                input_peer = await client.get_input_entity(entity)
+            except:
+                entity = await client.get_entity(entity)
+                input_peer = await client.get_input_entity(entity)
 
         for i in range(count):
             attempt = 0
             success_this = False
-
             while attempt <= max_retries and not success_this:
                 try:
-                    result = await client(ReportPeerRequest(
-                        peer=input_peer,
-                        reason=reason,
-                        message=message
-                    ))
+                    await client(ReportPeerRequest(peer=input_peer, reason=reason, message=message))
                     successes += 1
                     success_this = True
-                    logger.info("Report success: " + str(entity) + " - " + str(i + 1) + " (attempt " + str(attempt + 1) + ")")
-
+                    logger.info("Report success: " + str(entity) + " - " + str(i + 1))
                 except errors.FloodWaitError as e:
                     wait_time = min(e.seconds, 45)
                     logger.warning("Flood wait: " + str(e.seconds) + "s, waiting " + str(wait_time) + "s")
@@ -472,14 +864,10 @@ async def perform_real_report(client, entity, reason, message, count=1, delay_se
                         success_this = True
                     except:
                         attempt += 1
-
                 except errors.ChatAdminRequiredError:
-                    # این خطا یعنی نمی‌تونیم ریپورت کنیم — skip
                     failures += 1
                     break
-
                 except errors.PeerIdInvalidError:
-                    # تلاش برای resolve مجدد
                     if attempt < max_retries:
                         try:
                             entity = await client.get_entity(entity)
@@ -493,7 +881,6 @@ async def perform_real_report(client, entity, reason, message, count=1, delay_se
                     else:
                         failures += 1
                         break
-
                 except Exception as e:
                     logger.error("Report attempt " + str(i + 1) + " failed (attempt " + str(attempt + 1) + "): " + str(e))
                     if attempt < max_retries:
@@ -503,30 +890,23 @@ async def perform_real_report(client, entity, reason, message, count=1, delay_se
                     else:
                         failures += 1
                         break
-
             if not success_this and attempt > max_retries:
                 failures += 1
-
             if i < count - 1:
-                actual_delay = random.uniform(delay_seconds, delay_seconds + 1.5)
-                await asyncio.sleep(actual_delay)
-
+                await asyncio.sleep(random.uniform(delay_seconds, delay_seconds + 1.5))
     except Exception as e:
         logger.error("perform_real_report error: " + str(e))
         failures += 1
-
     return successes, failures
 
 
 async def perform_report_chain(client, entity, count=5, delay_seconds=3, custom_msg=None):
-    """زنجیره‌ای — چند دلیل مختلف پشت هم. سیستم فکر می‌کنه اسپم واقعیه و سریع‌تر اقدام می‌کنه"""
     reason_keys = list(REPORT_REASONS.keys())
     random.shuffle(reason_keys)
     chosen = reason_keys[:min(count, len(reason_keys))]
     total_success = 0
     total_fail = 0
     details = []
-
     for rkey in chosen:
         reason_name, reason_obj, default_msg = REPORT_REASONS[rkey]
         msg = custom_msg or default_msg
@@ -535,37 +915,13 @@ async def perform_report_chain(client, entity, count=5, delay_seconds=3, custom_
         total_fail += f
         details.append(reason_name + ": " + ("OK" if s > 0 else "FAIL"))
         await asyncio.sleep(random.uniform(1.5, 3.0))
-
     return total_success, total_fail, details
 
 
 async def perform_velocity_burst(client, entity, reason_key="1", burst_count=8, burst_delay=1.5):
-    """velocity — همون دلیل چند بار پشت هم"""
-    reason_name, reason_obj, default_msg = REPORT_REASONS.get(reason_key, REPORT_REASONS['1'])
+    _, reason_obj, default_msg = REPORT_REASONS.get(reason_key, REPORT_REASONS['1'])
     s, f = await perform_real_report(client, entity, reason_obj, default_msg, count=burst_count, delay_seconds=burst_delay)
     return s, f
-
-
-async def join_channel_smart(client, entity):
-    try:
-        await client(JoinChannelRequest(entity))
-        await asyncio.sleep(random.uniform(1, 3))
-        return True
-    except errors.UserAlreadyParticipantError:
-        return True
-    except errors.InviteRequestSentError:
-        return True
-    except errors.FloodWaitError as e:
-        if e.seconds < 60:
-            await asyncio.sleep(e.seconds)
-            try:
-                await client(JoinChannelRequest(entity))
-                return True
-            except:
-                return False
-        return False
-    except:
-        return False
 
 
 async def validate_phone_number(phone):
@@ -595,27 +951,6 @@ IG_HEADERS_BASE = {
 }
 
 
-def get_ig_sessions():
-    sessions = []
-    if os.path.exists(INSTAGRAM_SESSIONS_DIR):
-        for f in os.listdir(INSTAGRAM_SESSIONS_DIR):
-            if f.endswith(".json"):
-                sessions.append(f)
-    return sessions
-
-
-def load_ig_session(filename):
-    path = os.path.join(INSTAGRAM_SESSIONS_DIR, filename)
-    with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
-
-
-def save_ig_session(filename, data):
-    path = os.path.join(INSTAGRAM_SESSIONS_DIR, filename)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-
-
 def build_ig_cookie(session_data):
     cookies = session_data.get("cookies", {})
     return "; ".join([k + "=" + str(v) for k, v in cookies.items()])
@@ -629,7 +964,6 @@ async def ig_post(url, session_data, data, retries=2):
     headers["X-IG-Device-ID"] = session_data.get("device_id", "")
     headers["X-IG-Android-ID"] = session_data.get("android_id", "")
     headers["X-Mid"] = session_data.get("mid", "")
-
     last_err = None
     for attempt in range(retries + 1):
         try:
@@ -654,50 +988,36 @@ async def resolve_ig_target(session_data, target):
         clean = clean.split("instagram.com/")[-1].strip("/")
         if "?" in clean:
             clean = clean.split("?")[0]
-
     if "/p/" in clean or "/reel/" in clean:
         shortcode = clean.split("/p/")[-1].split("/")[0] if "/p/" in clean else clean.split("/reel/")[-1].split("/")[0]
         return {"type": "media", "shortcode": shortcode, "url": f"https://www.instagram.com/p/{shortcode}/"}
-
     username = clean.replace("@", "").split("/")[0]
     return {"type": "user", "username": username, "url": f"https://www.instagram.com/{username}/"}
 
 
 async def ig_report_user(session_data, username, reason_key, custom_msg=""):
     reason_name, reason_code = INSTAGRAM_REPORT_REASONS.get(reason_key, ("Spam", "spam"))
-    url = "https://www.instagram.com/api/v1/users/report/"
     data = {
-        "source_name": "profile",
-        "type": "user",
-        "user_id": username,
-        "reason_id": reason_code,
-        "reason": reason_name,
+        "source_name": "profile", "type": "user", "user_id": username,
+        "reason_id": reason_code, "reason": reason_name,
         "text": custom_msg or "This account violates Instagram Terms of Service",
     }
-    return await ig_post(url, session_data, data)
+    return await ig_post("https://www.instagram.com/api/v1/users/report/", session_data, data)
 
 
 async def ig_report_media(session_data, shortcode, reason_key, custom_msg=""):
     reason_name, reason_code = INSTAGRAM_REPORT_REASONS.get(reason_key, ("Spam", "spam"))
-    url = "https://www.instagram.com/api/v1/media/report/"
     data = {
-        "media_id": shortcode,
-        "reason_id": reason_code,
-        "reason": reason_name,
+        "media_id": shortcode, "reason_id": reason_code, "reason": reason_name,
         "text": custom_msg or "This content violates Instagram Terms of Service",
     }
-    return await ig_post(url, session_data, data)
+    return await ig_post("https://www.instagram.com/api/v1/media/report/", session_data, data)
 
 
 async def ig_report_comment(session_data, comment_id, reason_key, custom_msg=""):
     reason_name, reason_code = INSTAGRAM_REPORT_REASONS.get(reason_key, ("Spam", "spam"))
-    url = "https://www.instagram.com/api/v1/comment/report/"
-    data = {
-        "comment_id": comment_id,
-        "reason_id": reason_code,
-        "reason": reason_name,
-    }
-    return await ig_post(url, session_data, data)
+    data = {"comment_id": comment_id, "reason_id": reason_code, "reason": reason_name}
+    return await ig_post("https://www.instagram.com/api/v1/comment/report/", session_data, data)
 
 
 async def ig_report_chain(session_data, target, target_type, count=5, delay=2, custom_msg=""):
@@ -705,23 +1025,19 @@ async def ig_report_chain(session_data, target, target_type, count=5, delay=2, c
     random.shuffle(reasons)
     chosen = reasons[:count]
     results = {"success": 0, "fail": 0, "details": []}
-
     for i, rkey in enumerate(chosen):
         if target_type == "user":
             status, resp = await ig_report_user(session_data, target, rkey, custom_msg)
         else:
             status, resp = await ig_report_media(session_data, target, rkey, custom_msg)
-
         if status in (200, 201, 202) and not resp.get("error"):
             results["success"] += 1
             results["details"].append(rkey + ": OK")
         else:
             results["fail"] += 1
             results["details"].append(rkey + ": " + str(resp)[:80])
-
         if i < len(chosen) - 1:
             await asyncio.sleep(delay + random.uniform(0, 1))
-
     return results
 
 
@@ -733,15 +1049,12 @@ async def ig_velocity_burst(session_data, target, target_type, reason_key, burst
             status, resp = await ig_report_user(session_data, target, reason_key)
         else:
             status, resp = await ig_report_media(session_data, target, reason_key)
-
         if status in (200, 201, 202) and not resp.get("error"):
             success += 1
         else:
             fail += 1
-
         if i < burst_count - 1:
             await asyncio.sleep(burst_delay + random.uniform(0, 0.5))
-
     return {"success": success, "fail": fail}
 
 
@@ -749,11 +1062,9 @@ async def ig_multi_account_report(target, target_type, reason_key, count_per_acc
     sessions_files = get_ig_sessions()
     if not sessions_files:
         return {"success": 0, "fail": 0, "accounts": 0, "error": "no_sessions"}
-
     total_success = 0
     total_fail = 0
     used = 0
-
     for sf in sessions_files:
         try:
             sd = load_ig_session(sf)
@@ -766,7 +1077,6 @@ async def ig_multi_account_report(target, target_type, reason_key, count_per_acc
         except Exception as e:
             total_fail += 1
             logger.error("IG session " + sf + " error: " + str(e))
-
     return {"success": total_success, "fail": total_fail, "accounts": used}
 
 
@@ -774,30 +1084,23 @@ async def ig_ban_accelerator(target, target_type, custom_msg="", intense=True):
     sessions_files = get_ig_sessions()
     if not sessions_files:
         return {"success": 0, "fail": 0, "error": "no_sessions"}
-
     total_success = 0
     total_fail = 0
-
     for sf in sessions_files:
         try:
             sd = load_ig_session(sf)
             if not sd.get("cookies"):
                 continue
-
             chain_count = 8 if intense else 5
             r1 = await ig_report_chain(sd, target, target_type, count=chain_count, delay=1.5, custom_msg=custom_msg)
             total_success += r1["success"]
             total_fail += r1["fail"]
-
-            main_reason = "1"
-            r2 = await ig_velocity_burst(sd, target, target_type, main_reason, burst_count=10 if intense else 6, burst_delay=1.0)
+            r2 = await ig_velocity_burst(sd, target, target_type, "1", burst_count=10 if intense else 6, burst_delay=1.0)
             total_success += r2["success"]
             total_fail += r2["fail"]
-
         except Exception as e:
             logger.error("IG accelerator error: " + str(e))
             total_fail += 1
-
     return {"success": total_success, "fail": total_fail, "accounts": len(sessions_files)}
 
 
@@ -1101,9 +1404,7 @@ async def send_report_to_group(bot, user_id, target, reason_name, total_success,
         )
         sent = await bot.send_message(REPORT_GROUP_ID, text, buttons=group_cancel_keyboard())
         data_db = load_data()
-        data_db.setdefault("active_report_group_msg", {})[str(sent.id)] = {
-            "user_id": user_id, "op_id": op_id
-        }
+        data_db.setdefault("active_report_group_msg", {})[str(sent.id)] = {"user_id": user_id, "op_id": op_id}
         save_data(data_db)
         return sent.id
     except Exception as e:
@@ -1137,21 +1438,20 @@ async def start_handler(event):
         return
 
     data = load_data()
-    if str(user_id) not in data["users"]:
+    if str(user_id) not in [str(u) for u in data["users"]]:
         data["users"].append(user_id)
         save_data(data)
 
     lang = get_user_lang(user_id)
     if lang is None:
-        buttons = [
-            [Button.inline("فارسی", "lang_fa", style="primary"), Button.inline("English", "lang_en", style="primary")]
-        ]
+        buttons = [[Button.inline("فارسی", "lang_fa", style="primary"), Button.inline("English", "lang_en", style="primary")]]
         await event.reply("🌍 Please choose your language:\nلطفاً زبان خود را انتخاب کنید:", buttons=buttons)
         return
 
     if not (is_owner(user_id) or is_admin(user_id)):
         await event.reply(
-            "⛔ شما مجاز به استفاده از این ربات نیستید. لطفاً با پشتیبانی تماس بگیرید." if lang == "fa" else "⛔ You are not authorized to use this bot. Please contact support."
+            "⛔ شما مجاز به استفاده از این ربات نیستید. لطفاً با پشتیبانی تماس بگیرید." if lang == "fa" else
+            "⛔ You are not authorized to use this bot. Please contact support."
         )
         return
 
@@ -1170,7 +1470,6 @@ async def callback_handler(event):
         await event.answer()
         return
 
-    # ===== دکمه لغو در گروه =====
     if data_str == "group_cancel_operation":
         msg_id = event.message_id
         data_db = load_data()
@@ -1199,7 +1498,6 @@ async def callback_handler(event):
             pass
         return
 
-    # ===== نتیجه موفق/ناموفق =====
     if data_str.startswith("res_ok_") or data_str.startswith("res_fail_"):
         op_id = data_str.split("_")[-1]
         op = REPORT_OPERATIONS.get(op_id)
@@ -1222,11 +1520,9 @@ async def callback_handler(event):
         await event.answer(txt[:200], alert=True)
         return
 
-    # ===== پشتیبانی =====
     if data_str == "support_menu":
         await event.edit(
-            "🎧 **پشتیبانی**\n\n"
-            "هر سوال یا مشکلی دارید، همین‌جا بپرسید. پیام شما مستقیم برای مالک ارسال می‌شود.",
+            "🎧 **پشتیبانی**\n\nهر سوال یا مشکلی دارید، همین‌جا بپرسید. پیام شما مستقیم برای مالک ارسال می‌شود.",
             buttons=support_menu_keyboard(lang)
         )
         return
@@ -1279,22 +1575,15 @@ async def callback_handler(event):
             await event.answer("⛔ Unauthorized", alert=True)
             return
         data_db = load_data()
-        total_users = len(data_db.get("users", []))
-        total_admins = len(data_db.get("admins", {}))
-        total_blocked = len(data_db.get("blocked", []))
-        total_reports = data_db.get("total_reports", 0)
-        total_sessions = len(get_all_sessions())
-        total_owners = len(OWNER_IDS)
-        total_ig = len(get_ig_sessions())
         txt = (
             "📊 **آمار کلی ربات**\n\n"
-            "👥 کل کاربران: " + str(total_users) + "\n"
-            "📋 کل ادمین‌ها: " + str(total_admins) + "\n"
-            "👑 کل مالکین: " + str(total_owners) + "\n"
-            "🚫 کاربران بلاک‌شده: " + str(total_blocked) + "\n"
-            "📱 کل سشن‌های تلگرام: " + str(total_sessions) + "\n"
-            "📸 کل سشن‌های اینستاگرام: " + str(total_ig) + "\n"
-            "✅ کل ریپورت‌های موفق: " + str(total_reports)
+            "👥 کل کاربران: " + str(len(data_db.get("users", []))) + "\n"
+            "📋 کل ادمین‌ها: " + str(len(data_db.get("admins", {}))) + "\n"
+            "👑 کل مالکین: " + str(len(OWNER_IDS)) + "\n"
+            "🚫 کاربران بلاک‌شده: " + str(len(data_db.get("blocked", []))) + "\n"
+            "📱 کل سشن‌های تلگرام: " + str(len(get_all_sessions())) + "\n"
+            "📸 کل سشن‌های اینستاگرام: " + str(len(get_ig_sessions())) + "\n"
+            "✅ کل ریپورت‌های موفق: " + str(data_db.get("total_reports", 0))
         )
         await event.edit(txt, buttons=[[Button.inline("🔙 بازگشت", "owner_panel", style="primary")]])
         return
@@ -1399,8 +1688,7 @@ async def callback_handler(event):
         admins[str(target_user)]["expires"] = new_expires
         save_data(data_db)
         await event.edit(
-            "✅ اشتراک ادمین `" + str(target_user) + "` تمدید شد\n"
-            "📅 انقضای جدید: " + new_expires.strftime('%Y-%m-%d %H:%M'),
+            "✅ اشتراک ادمین `" + str(target_user) + "` تمدید شد\n📅 انقضای جدید: " + new_expires.strftime('%Y-%m-%d %H:%M'),
             buttons=[[Button.inline("🔙 بازگشت به پنل مالک", "owner_panel", style="primary")]]
         )
         try:
@@ -1504,9 +1792,7 @@ async def callback_handler(event):
         return
 
     if data_str == "change_lang":
-        buttons = [
-            [Button.inline("فارسی", "lang_fa", style="primary"), Button.inline("English", "lang_en", style="primary")]
-        ]
+        buttons = [[Button.inline("فارسی", "lang_fa", style="primary"), Button.inline("English", "lang_en", style="primary")]]
         await event.edit("🌍 انتخاب زبان / Choose language:", buttons=buttons)
         return
 
@@ -1607,27 +1893,19 @@ async def callback_handler(event):
             return
         expires = current_time + duration
         data_db = load_data()
-        data_db.setdefault("admins", {})[str(target_user)] = {
-            "expires": expires, "activated": current_time
-        }
-        data_db.setdefault("admin_data", {}).setdefault(str(target_user), {
-            "smtp": [], "active_senders": [], "recipients": []
-        })
+        data_db.setdefault("admins", {})[str(target_user)] = {"expires": expires, "activated": current_time}
+        data_db.setdefault("admin_data", {}).setdefault(str(target_user), {"smtp": [], "active_senders": [], "recipients": []})
         save_data(data_db)
         await event.edit(
-            ("✅ ادمین برای کاربر " + str(target_user) + " با موفقیت افزوده شد\n" +
-             "تاریخ انقضا: " + expires.strftime('%Y-%m-%d %H:%M:%S')) if lang == "fa" else
-            ("✅ Admin added for user " + str(target_user) + "\n" +
-             "Expires: " + expires.strftime('%Y-%m-%d %H:%M:%S')),
+            ("✅ ادمین برای کاربر " + str(target_user) + " با موفقیت افزوده شد\nتاریخ انقضا: " + expires.strftime('%Y-%m-%d %H:%M:%S')) if lang == "fa" else
+            ("✅ Admin added for user " + str(target_user) + "\nExpires: " + expires.strftime('%Y-%m-%d %H:%M:%S')),
             buttons=[[Button.inline("🔙 بازگشت به پنل مالک" if lang == "fa" else "🔙 BACK TO OWNER PANEL", "owner_panel", style="primary")]]
         )
         USER_STATE.pop(user_id, None)
         try:
             await event.client.send_message(
                 target_user,
-                "🎉 شما به عنوان ادمین ربات انتخاب شدید!\n\n"
-                "⏰ انقضا: " + expires.strftime('%Y-%m-%d %H:%M:%S') + "\n\n"
-                "برای شروع /start را ارسال کنید."
+                "🎉 شما به عنوان ادمین ربات انتخاب شدید!\n\n⏰ انقضا: " + expires.strftime('%Y-%m-%d %H:%M:%S') + "\n\nبرای شروع /start را ارسال کنید."
             )
         except:
             pass
@@ -2041,19 +2319,14 @@ async def telegram_callback(event, data, user_id, lang):
         if not is_owner(user_id) and admin_id_str != str(user_id):
             await event.answer("⛔ Unauthorized", alert=True)
             return
-        admin_dir = get_admin_sessions_dir(int(admin_id_str))
-        path = os.path.join(admin_dir, phone_clean + ".session")
-        if os.path.exists(path):
-            os.remove(path)
-            data_db = load_data()
-            shared = data_db.get("shared_sessions", [])
-            shared = [s for s in shared if not (isinstance(s, dict) and s.get("admin_id") == admin_id_str and s.get("filename") == phone_clean + ".session")]
-            data_db["shared_sessions"] = shared
-            save_data(data_db)
-            clear_user_cache()
-            await event.answer("✅ حذف شد" if lang == "fa" else "✅ Deleted", alert=True)
-        else:
-            await event.answer("❌ یافت نشد" if lang == "fa" else "❌ Not found", alert=True)
+        delete_telegram_session(admin_id_str, phone_clean)
+        data_db = load_data()
+        shared = data_db.get("shared_sessions", [])
+        shared = [s for s in shared if not (isinstance(s, dict) and s.get("admin_id") == admin_id_str and s.get("filename") == phone_clean + ".session")]
+        data_db["shared_sessions"] = shared
+        save_data(data_db)
+        clear_user_cache()
+        await event.answer("✅ حذف شد" if lang == "fa" else "✅ Deleted", alert=True)
         sessions = get_all_sessions()
         kb = []
         for a_id, fn in sessions[:15]:
@@ -2145,12 +2418,15 @@ async def instagram_callback(event, data, user_id, lang):
 
     if data.startswith("ig_delsess_"):
         fn = data.replace("ig_delsess_", "", 1)
+        username = fn.replace(".json", "")
+        delete_ig_session_db(username)
         path = os.path.join(INSTAGRAM_SESSIONS_DIR, fn)
         if os.path.exists(path):
-            os.remove(path)
-            await event.answer("✅ حذف شد", alert=True)
-        else:
-            await event.answer("❌ یافت نشد", alert=True)
+            try:
+                os.remove(path)
+            except:
+                pass
+        await event.answer("✅ حذف شد", alert=True)
         sessions = get_ig_sessions()
         kb = []
         for s in sessions[:20]:
@@ -2174,12 +2450,8 @@ async def instagram_callback(event, data, user_id, lang):
             await event.edit("🔗 یوزرنیم یا لینک پست/پروفایل را وارد کن" if lang == "fa" else "🔗 Enter username or post/profile link")
         elif type_map[data] == "comment":
             await event.edit("🔗 آیدی کامنت را وارد کن" if lang == "fa" else "🔗 Enter comment ID")
-        elif type_map[data] == "smart_chain":
+        elif type_map[data] in ("smart_chain", "velocity", "rotate"):
             await event.edit("🔗 هدف (یوزرنیم/لینک) را وارد کن" if lang == "fa" else "🔗 Enter target (username/link)")
-        elif type_map[data] == "velocity":
-            await event.edit("🔗 هدف را وارد کن" if lang == "fa" else "🔗 Enter target")
-        elif type_map[data] == "rotate":
-            await event.edit("🔗 هدف را وارد کن" if lang == "fa" else "🔗 Enter target")
         elif type_map[data] == "accelerator":
             await event.edit("🔗 هدف را وارد کن (آماده باش 💀)" if lang == "fa" else "🔗 Enter target (get ready 💀)")
         return
@@ -2246,7 +2518,6 @@ async def message_handler(event):
     if not state:
         return
 
-    # پشتیبانی
     if state.get("section") == "support":
         if state.get("step") == "waiting_message":
             if not text:
@@ -2312,16 +2583,11 @@ async def message_handler(event):
             return
         OWNER_IDS.append(new_owner)
         data_db = load_data()
-        data_db.setdefault("admin_data", {}).setdefault(str(new_owner), {
-            "smtp": [], "active_senders": [], "recipients": []
-        })
+        data_db.setdefault("admin_data", {}).setdefault(str(new_owner), {"smtp": [], "active_senders": [], "recipients": []})
         save_data(data_db)
         await event.reply("👑 کاربر `" + str(new_owner) + "` به مالکین اضافه شد.")
         try:
-            await event.client.send_message(
-                new_owner,
-                "👑 شما به عنوان مالک ربات انتخاب شدید!\n\nبرای شروع /start را ارسال کنید."
-            )
+            await event.client.send_message(new_owner, "👑 شما به عنوان مالک ربات انتخاب شدید!\n\nبرای شروع /start را ارسال کنید.")
         except:
             pass
         USER_STATE.pop(user_id, None)
@@ -2700,11 +2966,7 @@ async def telegram_message_handler(event, state, text, user_id, lang):
             await client.sign_in(phone, text)
             session_str = client.session.save()
             phone_clean = phone.replace('+', '').replace(' ', '')
-            filename = phone_clean + ".session"
-            admin_dir = get_admin_sessions_dir(target_admin)
-            path = os.path.join(admin_dir, filename)
-            with open(path, "w", encoding='utf-8') as f:
-                f.write(session_str)
+            save_telegram_session(target_admin, phone_clean, session_str)
             clear_user_cache()
             me = await client.get_me()
             profile = ("✅ اکانت اضافه شد\n👤 " + (me.first_name or '') + " " + (me.last_name or '') +
@@ -2741,11 +3003,7 @@ async def telegram_message_handler(event, state, text, user_id, lang):
             await client.sign_in(password=text)
             session_str = client.session.save()
             phone_clean = phone.replace('+', '').replace(' ', '')
-            filename = phone_clean + ".session"
-            admin_dir = get_admin_sessions_dir(target_admin)
-            path = os.path.join(admin_dir, filename)
-            with open(path, "w", encoding='utf-8') as f:
-                f.write(session_str)
+            save_telegram_session(target_admin, phone_clean, session_str)
             clear_user_cache()
             me = await client.get_me()
             profile = ("✅ اکانت اضافه شد\n👤 " + (me.first_name or '') + " " + (me.last_name or '') +
@@ -2767,22 +3025,14 @@ async def telegram_message_handler(event, state, text, user_id, lang):
             return
         phone_clean = text.replace('+', '').replace(' ', '')
         target_admin = state.get("target_admin", user_id)
-        admin_dir = get_admin_sessions_dir(target_admin)
-        deleted = False
-        for f in os.listdir(admin_dir):
-            if f == phone_clean + ".session":
-                os.remove(os.path.join(admin_dir, f))
-                deleted = True
-                data_db = load_data()
-                shared = data_db.get("shared_sessions", [])
-                shared = [s for s in shared if not (isinstance(s, dict) and s.get("admin_id") == str(target_admin) and s.get("filename") == phone_clean + ".session")]
-                data_db["shared_sessions"] = shared
-                save_data(data_db)
-        if deleted:
-            clear_user_cache()
-            await event.reply("✅ اکانت " + text + " حذف شد" if lang == "fa" else "✅ Account " + text + " deleted")
-        else:
-            await event.reply("❌ اکانتی یافت نشد" if lang == "fa" else "❌ No account found")
+        delete_telegram_session(target_admin, phone_clean)
+        data_db = load_data()
+        shared = data_db.get("shared_sessions", [])
+        shared = [s for s in shared if not (isinstance(s, dict) and s.get("admin_id") == str(target_admin) and s.get("filename") == phone_clean + ".session")]
+        data_db["shared_sessions"] = shared
+        save_data(data_db)
+        clear_user_cache()
+        await event.reply("✅ اکانت " + text + " حذف شد" if lang == "fa" else "✅ Account " + text + " deleted")
         USER_STATE.pop(user_id, None)
         return
 
@@ -2909,12 +3159,9 @@ async def execute_report_operation(event, state, user_id, lang):
         event.client, user_id, target_display, reason_name,
         total_success, total_fail, lang, op_id
     )
-
     REPORT_OPERATIONS[op_id] = {
-        "user_id": user_id,
-        "success_accounts": success_accounts,
-        "fail_accounts": fail_accounts,
-        "lang": lang
+        "user_id": user_id, "success_accounts": success_accounts,
+        "fail_accounts": fail_accounts, "lang": lang
     }
 
     if op_type == "report_post":
@@ -2942,16 +3189,13 @@ async def execute_report_operation(event, state, user_id, lang):
                 ACTIVE_OPERATIONS[user_id] = False
                 return
 
-            path = os.path.join(ADMIN_SESSIONS_DIR, admin_id_str, filename)
             phone_disp = filename.replace('.session', '')
             try:
-                with open(path, 'r') as f:
-                    session_str = f.read().strip()
+                session_str = read_telegram_session(admin_id_str, filename)
                 if not session_str:
                     total_fail += 1
                     fail_accounts.append(phone_disp + " (خالی)")
                     continue
-
                 client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
                 await client.connect()
                 if not await client.is_user_authorized():
@@ -2961,13 +3205,11 @@ async def execute_report_operation(event, state, user_id, lang):
                     continue
 
                 try:
-                    entity = await resolve_entity(client, target, op_type)
-
+                    entity = await resolve_after_join(client, target, op_type)
                     if entity:
                         if should_join and op_type in ["report", "report_post"]:
                             await join_channel_smart(client, entity)
                             await asyncio.sleep(random.uniform(1, 3))
-
                         s, f = await perform_real_report(client, entity, reason_obj, custom_msg, count_per_account, delay_seconds)
                         total_success += s
                         total_fail += f
@@ -2975,7 +3217,6 @@ async def execute_report_operation(event, state, user_id, lang):
                             success_accounts.append(phone_disp)
                         else:
                             fail_accounts.append(phone_disp)
-
                         data_db = load_data()
                         data_db["total_reports"] = data_db.get("total_reports", 0) + s
                         save_data(data_db)
@@ -2983,7 +3224,6 @@ async def execute_report_operation(event, state, user_id, lang):
                         total_fail += 1
                         fail_accounts.append(phone_disp + " (هدف یافت نشد)")
                         errors_list.append(filename + ": Entity not found")
-
                 except Exception as e:
                     total_fail += 1
                     fail_accounts.append(phone_disp + " (خطا)")
@@ -2992,7 +3232,6 @@ async def execute_report_operation(event, state, user_id, lang):
 
                 await client.disconnect()
                 await asyncio.sleep(random.uniform(2, 5))
-
             except Exception as e:
                 total_fail += 1
                 fail_accounts.append(phone_disp + " (خطا فایل)")
@@ -3001,10 +3240,7 @@ async def execute_report_operation(event, state, user_id, lang):
             now = datetime.now()
             if (now - last_group_update).total_seconds() >= 30:
                 if group_msg_id:
-                    await update_report_group_msg(
-                        event.client, group_msg_id, user_id,
-                        target_display, reason_name, total_success, total_fail
-                    )
+                    await update_report_group_msg(event.client, group_msg_id, user_id, target_display, reason_name, total_success, total_fail)
                     last_group_update = now
             if (now - last_progress_update).total_seconds() >= 300:
                 elapsed = now - operation_start
@@ -3041,12 +3277,9 @@ async def execute_report_operation(event, state, user_id, lang):
         result += ("\n\n⚠️ خطاها:\n" + "\n".join(errors_list[:5])) if lang == "fa" else ("\n\n⚠️ Errors:\n" + "\n".join(errors_list[:5]))
 
     REPORT_OPERATIONS[op_id] = {
-        "user_id": user_id,
-        "success_accounts": success_accounts,
-        "fail_accounts": fail_accounts,
-        "lang": lang
+        "user_id": user_id, "success_accounts": success_accounts,
+        "fail_accounts": fail_accounts, "lang": lang
     }
-
     await event.reply(result, buttons=result_details_keyboard(lang, op_id))
 
     if group_msg_id:
@@ -3080,7 +3313,6 @@ async def execute_report_operation(event, state, user_id, lang):
                 )
             except:
                 pass
-
     ACTIVE_OPERATIONS[user_id] = False
 
 
@@ -3118,13 +3350,7 @@ async def instagram_message_handler(event, state, text, user_id, lang):
             await event.reply("❌ خالی نباشد")
             return
         state["ig_target"] = target
-        if ig_type == "user":
-            state["step"] = "ig_reason"
-            await event.reply("📝 دلیل را انتخاب کن:", buttons=ig_reason_keyboard())
-        elif ig_type == "media":
-            state["step"] = "ig_reason"
-            await event.reply("📝 دلیل را انتخاب کن:", buttons=ig_reason_keyboard())
-        elif ig_type == "comment":
+        if ig_type in ("user", "media", "comment"):
             state["step"] = "ig_reason"
             await event.reply("📝 دلیل را انتخاب کن:", buttons=ig_reason_keyboard())
         elif ig_type in ("smart_chain", "velocity", "rotate", "accelerator"):
@@ -3308,16 +3534,12 @@ async def execute_aggressive(event, state, user_id, lang):
     details = []
 
     await event.reply("💀 عملیات تهاجمی تلگرام آغاز شد...")
-
-    # انتخاب اکانت‌ها
     selected = sessions[:min(len(sessions), 10)]
 
     for admin_id_str, filename in selected:
-        path = os.path.join(ADMIN_SESSIONS_DIR, admin_id_str, filename)
         phone_disp = filename.replace('.session', '')
         try:
-            with open(path, 'r') as f:
-                session_str = f.read().strip()
+            session_str = read_telegram_session(admin_id_str, filename)
             if not session_str:
                 continue
             client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
@@ -3325,10 +3547,13 @@ async def execute_aggressive(event, state, user_id, lang):
             if not await client.is_user_authorized():
                 await client.disconnect()
                 continue
-            entity = await resolve_entity(client, target, "report")
+
+            # resolve با جوین هوشمند
+            entity = await resolve_after_join(client, target, "report")
             if not entity:
                 await client.disconnect()
                 details.append(phone_disp + ": target not found")
+                total_fail += 1
                 continue
 
             if agg_type == "tg_chain":
@@ -3342,7 +3567,6 @@ async def execute_aggressive(event, state, user_id, lang):
                 total_fail += f
             elif agg_type == "tg_accel":
                 intense = count >= 2
-                # chain + velocity
                 s1, f1, _ = await perform_report_chain(client, entity, count=8 if intense else 5, delay_seconds=1.5)
                 total_success += s1
                 total_fail += f1
@@ -3350,7 +3574,6 @@ async def execute_aggressive(event, state, user_id, lang):
                 total_success += s2
                 total_fail += f2
             elif agg_type == "tg_smart":
-                # چند دلیل مختلف + تعداد زیاد
                 s, f, det = await perform_report_chain(client, entity, count=min(count, 10), delay_seconds=delay)
                 total_success += s
                 total_fail += f
