@@ -15,7 +15,13 @@ from telethon.tl import types, functions
 from telethon.tl.functions.account import ReportPeerRequest
 from telethon.tl.functions.channels import JoinChannelRequest
 from telethon.tl.functions.messages import ReportRequest, CheckChatInviteRequest
+from telethon.tl.types import (
+    InputReportReasonSpam, InputReportReasonViolence, InputReportReasonPornography,
+    InputReportReasonFake, InputReportReasonChildAbuse, InputReportReasonCopyright,
+    InputReportReasonPersonalDetails, InputReportReasonOther, InputReportReasonIllegalDrugs,
+)
 
+# ============ CONFIG ============
 API_ID = 35194080
 API_HASH = "f4cb660f6808cd53af4c68e4c984a7e7"
 BOT_TOKEN = "9191566843:AAFdbDrWH2H3z3tTXsjzYLCUTlnJr0EzOlw"
@@ -27,15 +33,74 @@ SUPABASE_URL = "https://ijulnezpyywywqxmthjo.supabase.co"
 SUPABASE_KEY = "sb_secret_y-f3YotITpB96cq8aJqQTw_ptzi6reL"
 
 SESSIONS_DIR = "sessions"
-ADMIN_SESSIONS_DIR = "admin_sessions"
+INSTA_SESSIONS_DIR = "insta_sessions"
 os.makedirs(SESSIONS_DIR, exist_ok=True)
-os.makedirs(ADMIN_SESSIONS_DIR, exist_ok=True)
+os.makedirs(INSTA_SESSIONS_DIR, exist_ok=True)
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 TEHRAN = pytz.timezone("Asia/Tehran")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
+
+try:
+    from instagrapi import Client as InstaClient
+    from instagrapi.exceptions import (
+        LoginRequired, ChallengeRequired, TwoFactorRequired,
+        BadPassword, PleaseWaitFewMinutes, UserNotFound,
+    )
+    INSTAGRAPI_OK = True
+except ImportError:
+    INSTAGRAPI_OK = False
+
+# ============ REASONS ============
+TG_CHANNEL_REASONS = {
+    "1": ("🚫 Spam", types.InputReportReasonSpam(), "This channel contains spam content."),
+    "2": ("📝 Other", types.InputReportReasonOther(), "This channel violates Telegram Terms of Service."),
+    "3": ("🔪 Violence", types.InputReportReasonViolence(), "This channel contains violent content."),
+    "4": ("🔞 Pornography", types.InputReportReasonPornography(), "This channel has pornographic content."),
+    "5": ("©️ Copyright", types.InputReportReasonCopyright(), "Block this channel due to copyright."),
+    "6": ("❌ Fake", types.InputReportReasonFake(), "Block this channel due to scam and impersonation."),
+    "7": ("🌍 Geo Irrelevant", types.InputReportReasonGeoIrrelevant(), "Block this channel due to irrelevant geo."),
+    "8": ("💊 Illegal Drugs", types.InputReportReasonIllegalDrugs(), "Block this channel because of Illegal Drugs."),
+    "9": ("📋 Personal Details", types.InputReportReasonPersonalDetails(), "Block this channel because of Personal Details."),
+}
+
+TG_ACCOUNT_REASONS = {
+    "1": ("🚫 Spam", types.InputReportReasonSpam(), "This user is spamming."),
+    "2": ("🔞 Pornography", types.InputReportReasonPornography(), "This user posts pornographic content."),
+    "3": ("🔪 Violence", types.InputReportReasonViolence(), "This user promotes violence."),
+    "4": ("👶 Child Abuse", types.InputReportReasonChildAbuse(), "This user is suspected of child abuse."),
+    "5": ("📝 Other", types.InputReportReasonOther(), "This user violates Telegram Terms of Service."),
+    "6": ("©️ Copyright", types.InputReportReasonCopyright(), "This user is suspected of copyright violation."),
+    "7": ("❌ Fake", types.InputReportReasonFake(), "This user is suspected of fake."),
+    "8": ("🌍 Geo Irrelevant", types.InputReportReasonGeoIrrelevant(), "This user is suspected of Geo Irrelevant."),
+    "9": ("💊 Illegal Drugs", types.InputReportReasonIllegalDrugs(), "This user is suspected of Illegal Drugs."),
+    "10": ("📋 Personal Details", types.InputReportReasonPersonalDetails(), "This user is suspected of Personal Details."),
+}
+
+TG_POST_REASONS = {
+    "1": ("🚫 Spam", types.InputReportReasonSpam(), "This post is spam."),
+    "2": ("🔞 Pornography", types.InputReportReasonPornography(), "This post contains pornographic content."),
+    "3": ("🔪 Violence", types.InputReportReasonViolence(), "This post promotes violence."),
+    "4": ("👶 Child Abuse", types.InputReportReasonChildAbuse(), "This post involves child abuse."),
+    "5": ("📝 Other", types.InputReportReasonOther(), "This post violates Telegram Terms of Service."),
+    "6": ("©️ Copyright", types.InputReportReasonCopyright(), "This post violates copyright."),
+    "7": ("❌ Fake", types.InputReportReasonFake(), "This post is fake or scam."),
+    "8": ("💊 Illegal Drugs", types.InputReportReasonIllegalDrugs(), "This post promotes illegal drugs."),
+    "9": ("📋 Personal Details", types.InputReportReasonPersonalDetails(), "This post exposes personal details."),
+}
+
+INSTA_REASONS = {
+    "1": ("🚫 Spam", 1, "This account is spamming"),
+    "2": ("❌ Scam", 4, "This account is a scam/fraud"),
+    "3": ("🔞 Nudity", 7, "This account posts nudity/sexual content"),
+    "4": ("🔪 Violence", 9, "This account promotes violence"),
+    "5": ("💊 Drugs", 11, "This account promotes illegal drugs"),
+    "6": ("🎭 Impersonation", 4, "This account impersonates someone"),
+    "7": ("💬 Harassment", 8, "This account is bullying/harassing"),
+    "8": ("©️ Copyright", 12, "This account violates copyright"),
+}
 
 # ============ SETTINGS ============
 _SETTINGS_CACHE = {"ts": 0, "data": {}}
@@ -132,7 +197,7 @@ def no_sub_message():
         "پس از خرید، مالک اشتراک را برای شما فعال می‌کند."
     )
 
-# ============ USERS / ADMIN ============
+# ============ USERS / ADMINS ============
 def db_add_user(uid):
     try:
         r = supabase.table("users").select("user_id").eq("user_id", uid).execute()
@@ -195,6 +260,14 @@ def db_get_all_users():
         logger.error(f"db_get_all_users: {e}")
         return []
 
+def db_get_blocked_users():
+    try:
+        r = supabase.table("users").select("user_id").eq("blocked", True).execute()
+        return [u["user_id"] for u in r.data]
+    except Exception as e:
+        logger.error(f"db_get_blocked_users: {e}")
+        return []
+
 def db_is_admin(uid):
     try:
         r = supabase.table("admins").select("expires").eq("user_id", uid).execute()
@@ -240,7 +313,7 @@ def is_owner(uid):
 def is_authorized(uid):
     return is_owner(uid) or db_is_admin(uid)
 
-# ============ TG ACCOUNTS ============
+# ============ TG SESSIONS ============
 def session_path(uid, phone):
     safe = "".join(c for c in phone if c.isalnum())
     return os.path.join(SESSIONS_DIR, f"{uid}_{safe}.session")
@@ -248,6 +321,7 @@ def session_path(uid, phone):
 def save_tg_session_to_supabase(uid, phone, session_file):
     try:
         if not os.path.exists(session_file):
+            logger.error(f"save_tg_session_to_supabase: file not exists {session_file}")
             return False
         with open(session_file, "r", encoding="utf-8") as f:
             content = f.read()
@@ -281,6 +355,7 @@ def restore_tg_session_from_supabase(uid, phone, session_file):
 def db_get_tg_accounts(uid):
     try:
         r = supabase.table("tg_accounts").select("*").eq("owner_id", uid).execute()
+        logger.info(f"db_get_tg_accounts uid={uid} -> {len(r.data or [])}")
         return r.data or []
     except Exception as e:
         logger.error(f"db_get_tg_accounts: {e}")
@@ -288,11 +363,18 @@ def db_get_tg_accounts(uid):
 
 def db_add_tg_account(uid, phone, session_file, api_id, api_hash, name="", username="", tg_user_id=""):
     try:
-        supabase.table("tg_accounts").upsert({
+        r = supabase.table("tg_accounts").select("id").eq("owner_id", uid).eq("phone", phone).execute()
+        payload = {
             "owner_id": uid, "phone": phone, "session_file": session_file,
             "api_id": api_id, "api_hash": api_hash,
             "name": name, "username": username, "tg_user_id": tg_user_id,
-        }, on_conflict="owner_id,phone").execute()
+        }
+        if r.data:
+            supabase.table("tg_accounts").update(payload).eq("owner_id", uid).eq("phone", phone).execute()
+            logger.info(f"tg account updated uid={uid} phone={phone}")
+        else:
+            supabase.table("tg_accounts").insert(payload).execute()
+            logger.info(f"tg account inserted uid={uid} phone={phone}")
     except Exception as e:
         logger.error(f"db_add_tg_account: {e}")
 
@@ -322,7 +404,7 @@ def active_accounts(uid):
             res.append(a)
     return res
 
-# ============ STATS / LOGS / TICKETS / FORCE CHANNELS ============
+# ============ STATS / TICKETS / FORCE CHANNELS ============
 def db_get_stats():
     try:
         r = supabase.table("stats").select("*").eq("id", 1).execute()
@@ -395,31 +477,7 @@ def db_log_operation(uid, op_type, target, success, failed):
     except Exception as e:
         logger.error(f"db_log_operation: {e}")
 
-# ============ SHARED SESSIONS (for the owner panel) ============
-def db_get_shared_sessions():
-    try:
-        r = supabase.table("shared_sessions").select("*").execute()
-        return r.data or []
-    except Exception as e:
-        logger.error(f"db_get_shared_sessions: {e}")
-        return []
-
-def db_add_shared_session(admin_id, filename):
-    try:
-        supabase.table("shared_sessions").upsert({
-            "admin_id": str(admin_id), "filename": filename,
-            "shared_at": datetime.now(TEHRAN).isoformat(),
-        }, on_conflict="admin_id,filename").execute()
-    except Exception as e:
-        logger.error(f"db_add_shared_session: {e}")
-
-def db_remove_shared_session(admin_id, filename):
-    try:
-        supabase.table("shared_sessions").delete().eq("admin_id", str(admin_id)).eq("filename", filename).execute()
-    except Exception as e:
-        logger.error(f"db_remove_shared_session: {e}")
-
-# ============ SMTP (per-admin, stored in Supabase table admin_smtp) ============
+# ============ SMTP / RECIPIENTS ============
 def db_get_smtp(uid):
     try:
         r = supabase.table("admin_smtp").select("*").eq("owner_id", uid).execute()
@@ -472,7 +530,6 @@ def db_clear_recipients(uid):
     except Exception as e:
         logger.error(f"db_clear_recipients: {e}")
 
-# ============ SUPPORT ACTION BUTTONS ============
 async def send_support_to_owner(bot, uid, sender_name, text):
     for oid in OWNER_IDS:
         try:
@@ -490,8 +547,333 @@ async def send_support_to_owner(bot, uid, sender_name, text):
             )
         except Exception as e:
             logger.error(f"send_support_to_owner: {e}")
-# ============ KEYBOARDS ============
 
+# ============ INSTAGRAM CORE ============
+def insta_session_file(username):
+    safe = "".join(c for c in username if c.isalnum() or c in "._-")
+    return os.path.join(INSTA_SESSIONS_DIR, safe + ".txt")
+
+def db_get_insta_accounts():
+    try:
+        r = supabase.table("insta_accounts").select("*").execute()
+        return {row["username"]: row for row in (r.data or [])}
+    except Exception as e:
+        logger.error(f"db_get_insta_accounts: {e}")
+        return {}
+
+def db_add_insta_account(username, session_file, source="login"):
+    try:
+        supabase.table("insta_accounts").upsert({
+            "username": username, "session_file": session_file,
+            "source": source,
+            "added_at": datetime.now(TEHRAN).isoformat(),
+        }).execute()
+    except Exception as e:
+        logger.error(f"db_add_insta_account: {e}")
+
+def db_remove_insta_account(username):
+    try:
+        supabase.table("insta_sessions_data").delete().eq("username", username).execute()
+        r = supabase.table("insta_accounts").select("session_file").eq("username", username).execute()
+        for row in r.data or []:
+            sf = row.get("session_file")
+            if sf and os.path.exists(sf):
+                try:
+                    os.remove(sf)
+                except Exception:
+                    pass
+        supabase.table("insta_accounts").delete().eq("username", username).execute()
+    except Exception as e:
+        logger.error(f"db_remove_insta_account: {e}")
+
+def save_insta_session_to_supabase(username, session_file):
+    try:
+        if not os.path.exists(session_file):
+            return False
+        with open(session_file, "r", encoding="utf-8") as f:
+            content = f.read()
+        if not content.strip():
+            return False
+        supabase.table("insta_sessions_data").upsert({
+            "username": username, "session_content": content,
+            "updated_at": datetime.now(TEHRAN).isoformat(),
+        }, on_conflict="username").execute()
+        return True
+    except Exception as e:
+        logger.error(f"save_insta_session_to_supabase: {e}")
+        return False
+
+def restore_insta_session_from_supabase(username, session_file):
+    if os.path.exists(session_file):
+        return True
+    try:
+        r = supabase.table("insta_sessions_data").select("session_content").eq("username", username).execute()
+        if r.data and r.data[0].get("session_content"):
+            os.makedirs(os.path.dirname(session_file) or ".", exist_ok=True)
+            with open(session_file, "w", encoding="utf-8") as f:
+                f.write(r.data[0]["session_content"])
+            logger.info(f"IG session restored: {username}")
+            return True
+    except Exception as e:
+        logger.error(f"restore_insta_session_from_supabase: {e}")
+    return False
+
+def save_insta_session_txt(username, settings_dict):
+    path = insta_session_file(username)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(settings_dict, f, ensure_ascii=False, indent=2)
+        save_insta_session_to_supabase(username, path)
+        return path
+    except Exception as e:
+        logger.error(f"save_insta_session_txt: {e}")
+        return None
+
+def load_insta_session_txt(username):
+    accs = db_get_insta_accounts()
+    info = accs.get(username)
+    if not info:
+        return None
+    sf = info.get("session_file") or insta_session_file(username)
+    if not os.path.exists(sf):
+        restore_insta_session_from_supabase(username, sf)
+    if not os.path.exists(sf):
+        return None
+    try:
+        with open(sf, "r", encoding="utf-8") as f:
+            raw = f.read().strip()
+        try:
+            return json.loads(raw)
+        except Exception:
+            return {"session": raw}
+    except Exception as e:
+        logger.error(f"load_insta_session_txt: {e}")
+        return None
+
+def insta_login_blocking(login_id, password):
+    if not INSTAGRAPI_OK:
+        return None, "instagrapi نصب نیست"
+    cl = InstaClient()
+    cl.delay_range = [1, 3]
+    try:
+        cl.login(login_id, password)
+    except TwoFactorRequired:
+        return None, "2FA فعاله"
+    except ChallengeRequired:
+        return None, "Challenge/Checkpoint"
+    except BadPassword:
+        return None, "پسورد اشتباه"
+    except PleaseWaitFewMinutes:
+        return None, "چند دقیقه صبر کن"
+    except Exception as e:
+        return None, str(e)[:120]
+    try:
+        settings = cl.get_settings()
+        sf = save_insta_session_txt(login_id, settings)
+        if sf:
+            db_add_insta_account(login_id, sf, source="login")
+    except Exception as e:
+        logger.error(f"save session err: {e}")
+    return cl, None
+
+def insta_load_client(key):
+    settings = load_insta_session_txt(key)
+    if not settings:
+        return None, "سشن پیدا نشد"
+    cl = InstaClient()
+    cl.delay_range = [1, 3]
+    try:
+        cl.set_settings(settings)
+        if "session" in settings and not settings.get("authorization_data"):
+            cl.session = settings["session"]
+        cl.get_timeline_feed()
+    except LoginRequired:
+        return None, "سشن منقضی شده"
+    except Exception as e:
+        return None, str(e)[:100]
+    return cl, None
+
+# ============ IG SERVICES ============
+def ig_view_blocking(key, target_username, count, delay_min=1.0, delay_max=3.0):
+    cl, err = insta_load_client(key)
+    if err:
+        return 0, count, err
+    try:
+        uid = cl.user_id_from_username(target_username)
+    except UserNotFound:
+        return 0, count, "کاربر هدف پیدا نشد"
+    except Exception as e:
+        return 0, count, str(e)[:80]
+    ok = 0
+    fail = 0
+    for i in range(count):
+        try:
+            cl.user_stories(uid)
+            ok += 1
+        except Exception:
+            fail += 1
+        if i < count - 1:
+            time.sleep(random.uniform(delay_min, delay_max))
+    return ok, fail, None
+
+def ig_followers_blocking(key, target_username, count, delay_min=2.0, delay_max=5.0):
+    cl, err = insta_load_client(key)
+    if err:
+        return 0, count, err
+    try:
+        uid = cl.user_id_from_username(target_username)
+    except UserNotFound:
+        return 0, count, "کاربر هدف پیدا نشد"
+    except Exception as e:
+        return 0, count, str(e)[:80]
+    ok = 0
+    fail = 0
+    for i in range(count):
+        try:
+            cl.user_follow(uid)
+            ok += 1
+        except PleaseWaitFewMinutes:
+            return ok, fail + (count - i), "PleaseWait"
+        except Exception:
+            fail += 1
+        if i < count - 1:
+            time.sleep(random.uniform(delay_min, delay_max))
+    return ok, fail, None
+
+def ig_likes_blocking(key, media_url_or_pk, count, delay_min=1.5, delay_max=4.0):
+    cl, err = insta_load_client(key)
+    if err:
+        return 0, count, err
+    try:
+        pk = cl.media_pk_from_url(media_url_or_pk) if "instagram.com" in media_url_or_pk else media_url_or_pk
+    except Exception:
+        return 0, count, "لینک پست نامعتبر"
+    ok = 0
+    fail = 0
+    for i in range(count):
+        try:
+            cl.media_like(pk)
+            ok += 1
+        except PleaseWaitFewMinutes:
+            return ok, fail + (count - i), "PleaseWait"
+        except Exception:
+            fail += 1
+        if i < count - 1:
+            time.sleep(random.uniform(delay_min, delay_max))
+    return ok, fail, None
+
+def ig_comments_blocking(key, media_url_or_pk, comments_list, delay_min=3.0, delay_max=8.0):
+    cl, err = insta_load_client(key)
+    if err:
+        return 0, len(comments_list), err
+    try:
+        pk = cl.media_pk_from_url(media_url_or_pk) if "instagram.com" in media_url_or_pk else media_url_or_pk
+    except Exception:
+        return 0, len(comments_list), "لینک پست نامعتبر"
+    ok = 0
+    fail = 0
+    for i, c in enumerate(comments_list):
+        try:
+            cl.media_comment(pk, c)
+            ok += 1
+        except PleaseWaitFewMinutes:
+            return ok, fail + (len(comments_list) - i), "PleaseWait"
+        except Exception:
+            fail += 1
+        if i < len(comments_list) - 1:
+            time.sleep(random.uniform(delay_min, delay_max))
+    return ok, fail, None
+
+def ig_seen_blocking(key, target_username, count, delay_min=1.0, delay_max=3.0):
+    cl, err = insta_load_client(key)
+    if err:
+        return 0, count, err
+    try:
+        uid = cl.user_id_from_username(target_username)
+    except UserNotFound:
+        return 0, count, "کاربر هدف پیدا نشد"
+    except Exception as e:
+        return 0, count, str(e)[:80]
+    ok = 0
+    fail = 0
+    for i in range(count):
+        try:
+            cl.user_stories(uid)
+            ok += 1
+        except Exception:
+            fail += 1
+        if i < count - 1:
+            time.sleep(random.uniform(delay_min, delay_max))
+    return ok, fail, None
+
+def ig_share_blocking(key, media_url_or_pk, count, delay_min=2.0, delay_max=5.0):
+    cl, err = insta_load_client(key)
+    if err:
+        return 0, count, err
+    try:
+        pk = cl.media_pk_from_url(media_url_or_pk) if "instagram.com" in media_url_or_pk else media_url_or_pk
+    except Exception:
+        return 0, count, "لینک پست نامعتبر"
+    ok = 0
+    fail = 0
+    for i in range(count):
+        try:
+            cl.media_share(pk, "")
+            ok += 1
+        except Exception:
+            fail += 1
+        if i < count - 1:
+            time.sleep(random.uniform(delay_min, delay_max))
+    return ok, fail, None
+
+def insta_report_user_blocking(key, target_username, reason_id, text, count, delay_min=0.3, delay_max=1.0):
+    cl, err = insta_load_client(key)
+    if err:
+        return 0, count, err
+    try:
+        uid = cl.user_id_from_username(target_username)
+    except UserNotFound:
+        return 0, count, "کاربر هدف پیدا نشد"
+    except Exception as e:
+        return 0, count, str(e)[:80]
+    ok = 0
+    fail = 0
+    for i in range(count):
+        try:
+            cl.private_request(f"users/{uid}/report/",
+                               data={"reason_id": reason_id, "text": text, "is_disabled": "false"})
+            ok += 1
+        except PleaseWaitFewMinutes:
+            return ok, fail + (count - i), "PleaseWait"
+        except Exception:
+            fail += 1
+        if i < count - 1:
+            time.sleep(random.uniform(delay_min, delay_max))
+    return ok, fail, None
+
+def insta_report_media_blocking(key, media_url_or_pk, reason_id, text, count, delay_min=0.3, delay_max=1.0):
+    cl, err = insta_load_client(key)
+    if err:
+        return 0, count, err
+    try:
+        pk = cl.media_pk_from_url(media_url_or_pk) if "instagram.com" in media_url_or_pk else media_url_or_pk
+    except Exception:
+        return 0, count, "لینک پست نامعتبر"
+    ok = 0
+    fail = 0
+    for i in range(count):
+        try:
+            cl.private_request(f"media/{pk}/report/", data={"reason_id": reason_id, "text": text})
+            ok += 1
+        except PleaseWaitFewMinutes:
+            return ok, fail + (count - i), "PleaseWait"
+        except Exception:
+            fail += 1
+        if i < count - 1:
+            time.sleep(random.uniform(delay_min, delay_max))
+    return ok, fail, None
+
+# ============ KEYBOARDS ============
 def main_menu_keyboard(user_id):
     lang = db_get_lang(user_id) or "fa"
     if not (is_owner(user_id) or db_is_admin(user_id)):
@@ -514,7 +896,6 @@ def main_menu_keyboard(user_id):
         kb.append([Button.inline("👑 پنل مالک" if lang == "fa" else "👑 Owner Panel", "owner_panel", style="primary")])
         kb.append([Button.inline("➕ افزودن ادمین" if lang == "fa" else "➕ Add Admin", "add_admin", style="primary")])
     return kb
-
 
 def owner_panel_keyboard(user_id):
     lang = db_get_lang(user_id) or "fa"
@@ -563,7 +944,6 @@ def owner_panel_keyboard(user_id):
         [Button.inline("🔙 بازگشت به منوی اصلی" if lang == "fa" else "🔙 Back to Main Menu", "back_main", style="primary")],
     ]
 
-
 def email_menu_keyboard(user_id):
     lang = db_get_lang(user_id) or "fa"
     kb = []
@@ -591,7 +971,6 @@ def email_menu_keyboard(user_id):
         kb.append([Button.inline("🔙 BACK TO MAIN MENU", "back_main", style="primary")])
     return kb
 
-
 def force_channel_keyboard(user_id):
     lang = db_get_lang(user_id) or "fa"
     return [
@@ -604,7 +983,6 @@ def force_channel_keyboard(user_id):
             Button.inline("🔙 بازگشت" if lang == "fa" else "🔙 BACK", "em_back", style="primary"),
         ],
     ]
-
 
 def telegram_menu_keyboard(user_id):
     lang = db_get_lang(user_id) or "fa"
@@ -630,9 +1008,6 @@ def telegram_menu_keyboard(user_id):
         Button.inline("🔙 بازگشت به منوی اصلی" if lang == "fa" else "🔙 BACK TO MAIN MENU", "back_main", style="primary"),
     ])
     return kb
-
-
-# ============ INSTAGRAM SERVICES MENU ============
 
 def ig_services_menu_keyboard(user_id):
     lang = db_get_lang(user_id) or "fa"
@@ -668,9 +1043,7 @@ def ig_services_menu_keyboard(user_id):
         ]
     return kb
 
-
 def ig_account_select_keyboard(user_id, action_code):
-    """انتخاب اکانت IG برای سرویس. action_code = view/followers/..."""
     lang = db_get_lang(user_id) or "fa"
     accs = db_get_insta_accounts()
     kb = []
@@ -679,7 +1052,6 @@ def ig_account_select_keyboard(user_id, action_code):
     kb.append([Button.inline("✅ همه" if lang == "fa" else "✅ All", f"ig_pick_{action_code}_ALL", style="success")])
     kb.append([Button.inline("🔙 بازگشت" if lang == "fa" else "🔙 BACK", "menu_ig", style="primary")])
     return kb
-
 
 def ig_service_count_keyboard(action_code):
     return [
@@ -692,12 +1064,11 @@ def ig_service_count_keyboard(action_code):
         [Button.inline("🔙 بازگشت", "menu_ig", style="primary")],
     ]
 
-
 def reason_keyboard():
     buttons = []
     row = []
     for i in range(1, 11):
-        reason_name = REPORT_REASONS[str(i)][0]
+        reason_name = TG_CHANNEL_REASONS[str(i)][0] if str(i) in TG_CHANNEL_REASONS else "?"
         row.append(Button.inline(reason_name, "tg_reason_" + str(i), style="primary"))
         if len(row) == 2:
             buttons.append(row)
@@ -707,7 +1078,6 @@ def reason_keyboard():
     buttons.append([Button.inline("🔙 Back", "tg_back", style="primary")])
     return buttons
 
-
 def join_question_keyboard(lang):
     return [
         [
@@ -716,10 +1086,8 @@ def join_question_keyboard(lang):
         ]
     ]
 
-
 def cancel_keyboard(lang):
     return [[Button.inline("🛑 لغو عملیات" if lang == "fa" else "🛑 CANCEL OPERATION", "cancel_operation", style="danger")]]
-
 
 def admin_duration_keyboard(lang):
     return [
@@ -733,7 +1101,6 @@ def admin_duration_keyboard(lang):
          Button.inline("🔙 برگشت" if lang == "fa" else "🔙 Back", "owner_panel", style="primary")],
     ]
 
-
 def extend_duration_keyboard(lang):
     return [
         [Button.inline("+1 ساعت" if lang == "fa" else "+1 hour", "ext_1h", style="primary"),
@@ -746,7 +1113,6 @@ def extend_duration_keyboard(lang):
          Button.inline("🔙 برگشت" if lang == "fa" else "🔙 Back", "owner_panel", style="primary")],
     ]
 
-
 def sub_duration_keyboard():
     return [
         [Button.inline("1 روز", "sub_1d", style="primary"), Button.inline("1 هفته", "sub_1w", style="primary")],
@@ -756,427 +1122,12 @@ def sub_duration_keyboard():
         [Button.inline("🔙", "owner_panel", style="primary")],
     ]
 
-
 def support_menu_keyboard(lang):
     return [
         [Button.inline("✍️ ارسال پیام به پشتیبانی" if lang == "fa" else "✍️ Send Message to Support", "support_new", style="primary")],
         [Button.inline("📋 تیکت‌های من" if lang == "fa" else "📋 My Tickets", "support_my", style="primary")],
         [Button.inline("🔙 بازگشت" if lang == "fa" else "🔙 BACK", "back_main", style="primary")],
     ]
-    # ============ INSTAGRAM CORE ============
-INSTA_SESSIONS_DIR = "insta_sessions"
-os.makedirs(INSTA_SESSIONS_DIR, exist_ok=True)
-
-try:
-    from instagrapi import Client as InstaClient
-    from instagrapi.exceptions import (
-        LoginRequired, ChallengeRequired, TwoFactorRequired,
-        BadPassword, PleaseWaitFewMinutes, UserNotFound,
-    )
-    INSTAGRAPI_OK = True
-except ImportError:
-    INSTAGRAPI_OK = False
-
-
-def insta_session_file(username):
-    safe = "".join(c for c in username if c.isalnum() or c in "._-")
-    return os.path.join(INSTA_SESSIONS_DIR, safe + ".txt")
-
-
-def db_get_insta_accounts():
-    try:
-        r = supabase.table("insta_accounts").select("*").execute()
-        return {row["username"]: row for row in (r.data or [])}
-    except Exception as e:
-        logger.error(f"db_get_insta_accounts: {e}")
-        return {}
-
-
-def db_add_insta_account(username, session_file, source="login"):
-    try:
-        supabase.table("insta_accounts").upsert({
-            "username": username, "session_file": session_file,
-            "source": source,
-            "added_at": datetime.now(TEHRAN).isoformat(),
-        }).execute()
-    except Exception as e:
-        logger.error(f"db_add_insta_account: {e}")
-
-
-def db_remove_insta_account(username):
-    try:
-        supabase.table("insta_sessions_data").delete().eq("username", username).execute()
-        r = supabase.table("insta_accounts").select("session_file").eq("username", username).execute()
-        for row in r.data or []:
-            sf = row.get("session_file")
-            if sf and os.path.exists(sf):
-                try:
-                    os.remove(sf)
-                except Exception:
-                    pass
-        supabase.table("insta_accounts").delete().eq("username", username).execute()
-    except Exception as e:
-        logger.error(f"db_remove_insta_account: {e}")
-
-
-def save_insta_session_to_supabase(username, session_file):
-    try:
-        if not os.path.exists(session_file):
-            return False
-        with open(session_file, "r", encoding="utf-8") as f:
-            content = f.read()
-        if not content.strip():
-            return False
-        supabase.table("insta_sessions_data").upsert({
-            "username": username, "session_content": content,
-            "updated_at": datetime.now(TEHRAN).isoformat(),
-        }, on_conflict="username").execute()
-        return True
-    except Exception as e:
-        logger.error(f"save_insta_session_to_supabase: {e}")
-        return False
-
-
-def restore_insta_session_from_supabase(username, session_file):
-    if os.path.exists(session_file):
-        return True
-    try:
-        r = supabase.table("insta_sessions_data").select("session_content").eq("username", username).execute()
-        if r.data and r.data[0].get("session_content"):
-            os.makedirs(os.path.dirname(session_file) or ".", exist_ok=True)
-            with open(session_file, "w", encoding="utf-8") as f:
-                f.write(r.data[0]["session_content"])
-            logger.info(f"IG session restored: {username}")
-            return True
-    except Exception as e:
-        logger.error(f"restore_insta_session_from_supabase: {e}")
-    return False
-
-
-def save_insta_session_txt(username, settings_dict):
-    path = insta_session_file(username)
-    try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(settings_dict, f, ensure_ascii=False, indent=2)
-        save_insta_session_to_supabase(username, path)
-        return path
-    except Exception as e:
-        logger.error(f"save_insta_session_txt: {e}")
-        return None
-
-
-def load_insta_session_txt(username):
-    accs = db_get_insta_accounts()
-    info = accs.get(username)
-    if not info:
-        return None
-    sf = info.get("session_file") or insta_session_file(username)
-    if not os.path.exists(sf):
-        restore_insta_session_from_supabase(username, sf)
-    if not os.path.exists(sf):
-        return None
-    try:
-        with open(sf, "r", encoding="utf-8") as f:
-            raw = f.read().strip()
-        try:
-            return json.loads(raw)
-        except Exception:
-            return {"session": raw}
-    except Exception as e:
-        logger.error(f"load_insta_session_txt: {e}")
-        return None
-
-
-def insta_login_blocking(login_id, password):
-    if not INSTAGRAPI_OK:
-        return None, "instagrapi نصب نیست"
-    cl = InstaClient()
-    cl.delay_range = [1, 3]
-    try:
-        cl.login(login_id, password)
-    except TwoFactorRequired:
-        return None, "2FA فعاله"
-    except ChallengeRequired:
-        return None, "Challenge/Checkpoint"
-    except BadPassword:
-        return None, "پسورد اشتباه"
-    except PleaseWaitFewMinutes:
-        return None, "چند دقیقه صبر کن"
-    except Exception as e:
-        return None, str(e)[:120]
-    try:
-        settings = cl.get_settings()
-        sf = save_insta_session_txt(login_id, settings)
-        if sf:
-            db_add_insta_account(login_id, sf, source="login")
-    except Exception as e:
-        logger.error(f"save session err: {e}")
-    return cl, None
-
-
-def insta_load_client(key):
-    settings = load_insta_session_txt(key)
-    if not settings:
-        return None, "سشن پیدا نشد"
-    cl = InstaClient()
-    cl.delay_range = [1, 3]
-    try:
-        cl.set_settings(settings)
-        if "session" in settings and not settings.get("authorization_data"):
-            cl.session = settings["session"]
-        cl.get_timeline_feed()
-    except LoginRequired:
-        return None, "سشن منقضی شده"
-    except Exception as e:
-        return None, str(e)[:100]
-    return cl, None
-
-
-# ============ IG SERVICE FUNCTIONS ============
-def _ig_safe_username(cl, username):
-    try:
-        return cl.user_id_from_username(username)
-    except UserNotFound:
-        return None
-    except Exception:
-        return None
-
-
-def ig_view_blocking(key, target_username, count, delay_min=1.0, delay_max=3.0):
-    """ویو استوری/پست — با دیدن پروفایل/استوری."""
-    cl, err = insta_load_client(key)
-    if err:
-        return 0, count, err
-    try:
-        uid = cl.user_id_from_username(target_username)
-    except UserNotFound:
-        return 0, count, "کاربر هدف پیدا نشد"
-    except Exception as e:
-        return 0, count, str(e)[:80]
-    ok = 0
-    fail = 0
-    for i in range(count):
-        try:
-            # دیدن استوری‌ها / پست‌ها
-            try:
-                cl.user_stories(uid)
-                ok += 1
-            except Exception:
-                cl.user_info(uid)
-                ok += 1
-        except Exception:
-            fail += 1
-        if i < count - 1:
-            time.sleep(random.uniform(delay_min, delay_max))
-    return ok, fail, None
-
-
-def ig_followers_blocking(key, target_username, count, delay_min=2.0, delay_max=5.0):
-    cl, err = insta_load_client(key)
-    if err:
-        return 0, count, err
-    try:
-        uid = cl.user_id_from_username(target_username)
-    except UserNotFound:
-        return 0, count, "کاربر هدف پیدا نشد"
-    except Exception as e:
-        return 0, count, str(e)[:80]
-    ok = 0
-    fail = 0
-    for i in range(count):
-        try:
-            cl.user_follow(uid)
-            ok += 1
-        except PleaseWaitFewMinutes:
-            return ok, fail + (count - i), "PleaseWait"
-        except Exception:
-            fail += 1
-        if i < count - 1:
-            time.sleep(random.uniform(delay_min, delay_max))
-    return ok, fail, None
-
-
-def ig_likes_blocking(key, media_url_or_pk, count, delay_min=1.5, delay_max=4.0):
-    cl, err = insta_load_client(key)
-    if err:
-        return 0, count, err
-    try:
-        pk = cl.media_pk_from_url(media_url_or_pk) if "instagram.com" in media_url_or_pk else media_url_or_pk
-    except Exception:
-        return 0, count, "لینک پست نامعتبر"
-    ok = 0
-    fail = 0
-    for i in range(count):
-        try:
-            cl.media_like(pk)
-            ok += 1
-        except PleaseWaitFewMinutes:
-            return ok, fail + (count - i), "PleaseWait"
-        except Exception:
-            fail += 1
-        if i < count - 1:
-            time.sleep(random.uniform(delay_min, delay_max))
-    return ok, fail, None
-
-
-def ig_comments_blocking(key, media_url_or_pk, comments_list, delay_min=3.0, delay_max=8.0):
-    """comments_list: list of text strings"""
-    cl, err = insta_load_client(key)
-    if err:
-        return 0, len(comments_list), err
-    try:
-        pk = cl.media_pk_from_url(media_url_or_pk) if "instagram.com" in media_url_or_pk else media_url_or_pk
-    except Exception:
-        return 0, len(comments_list), "لینک پست نامعتبر"
-    ok = 0
-    fail = 0
-    for i, c in enumerate(comments_list):
-        try:
-            cl.media_comment(pk, c)
-            ok += 1
-        except PleaseWaitFewMinutes:
-            return ok, fail + (len(comments_list) - i), "PleaseWait"
-        except Exception:
-            fail += 1
-        if i < len(comments_list) - 1:
-            time.sleep(random.uniform(delay_min, delay_max))
-    return ok, fail, None
-
-
-def ig_seen_blocking(key, target_username, count, delay_min=1.0, delay_max=3.0):
-    """سین — دیدن پروفایل/استوری"""
-    cl, err = insta_load_client(key)
-    if err:
-        return 0, count, err
-    try:
-        uid = cl.user_id_from_username(target_username)
-    except UserNotFound:
-        return 0, count, "کاربر هدف پیدا نشد"
-    except Exception as e:
-        return 0, count, str(e)[:80]
-    ok = 0
-    fail = 0
-    for i in range(count):
-        try:
-            cl.user_stories(uid)
-            ok += 1
-        except Exception:
-            fail += 1
-        if i < count - 1:
-            time.sleep(random.uniform(delay_min, delay_max))
-    return ok, fail, None
-
-
-def ig_share_blocking(key, media_url_or_pk, count, delay_min=2.0, delay_max=5.0):
-    """شیر/ریپست استوری"""
-    cl, err = insta_load_client(key)
-    if err:
-        return 0, count, err
-    try:
-        pk = cl.media_pk_from_url(media_url_or_pk) if "instagram.com" in media_url_or_pk else media_url_or_pk
-    except Exception:
-        return 0, count, "لینک پست نامعتبر"
-    ok = 0
-    fail = 0
-    for i in range(count):
-        try:
-            cl.media_share(pk, "")
-            ok += 1
-        except Exception:
-            fail += 1
-        if i < count - 1:
-            time.sleep(random.uniform(delay_min, delay_max))
-    return ok, fail, None
-
-
-def insta_report_user_blocking(key, target_username, reason_id, text, count, delay_min=0.3, delay_max=1.0):
-    cl, err = insta_load_client(key)
-    if err:
-        return 0, count, err
-    try:
-        uid = cl.user_id_from_username(target_username)
-    except UserNotFound:
-        return 0, count, "کاربر هدف پیدا نشد"
-    except Exception as e:
-        return 0, count, str(e)[:80]
-    ok = 0
-    fail = 0
-    for i in range(count):
-        try:
-            cl.private_request(f"users/{uid}/report/",
-                               data={"reason_id": reason_id, "text": text, "is_disabled": "false"})
-            ok += 1
-        except PleaseWaitFewMinutes:
-            return ok, fail + (count - i), "PleaseWait"
-        except Exception:
-            fail += 1
-        if i < count - 1:
-            time.sleep(random.uniform(delay_min, delay_max))
-    return ok, fail, None
-
-
-def insta_report_media_blocking(key, media_url_or_pk, reason_id, text, count, delay_min=0.3, delay_max=1.0):
-    cl, err = insta_load_client(key)
-    if err:
-        return 0, count, err
-    try:
-        pk = cl.media_pk_from_url(media_url_or_pk) if "instagram.com" in media_url_or_pk else media_url_or_pk
-    except Exception:
-        return 0, count, "لینک پست نامعتبر"
-    ok = 0
-    fail = 0
-    for i in range(count):
-        try:
-            cl.private_request(f"media/{pk}/report/", data={"reason_id": reason_id, "text": text})
-            ok += 1
-        except PleaseWaitFewMinutes:
-            return ok, fail + (count - i), "PleaseWait"
-        except Exception:
-            fail += 1
-        if i < count - 1:
-            time.sleep(random.uniform(delay_min, delay_max))
-    return ok, fail, None
-    # ============ STATE ============
-USER_STATE = {}
-ACTIVE_OPS = {}
-
-REPORT_OPERATIONS = {}
-
-
-def gen_op_id():
-    return str(random.randint(100000, 999999))
-
-
-def parse_ig_credentials(text):
-    """پارس خطوط username:password از فایل txt"""
-    creds = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or ":" not in line:
-            continue
-        parts = line.split(":", 1)
-        u = parts[0].strip().lstrip("@")
-        p = parts[1].strip()
-        if u and p:
-            creds.append((u, p))
-    return creds
-
-
-def ig_reason_by_key(key):
-    return INSTA_REASONS.get(key)
-
-
-INSTA_REASONS = {
-    "1": ("🚫 Spam", 1, "This account is spamming"),
-    "2": ("❌ Scam", 4, "This account is a scam/fraud"),
-    "3": ("🔞 Nudity", 7, "This account posts nudity/sexual content"),
-    "4": ("🔪 Violence", 9, "This account promotes violence"),
-    "5": ("💊 Drugs", 11, "This account promotes illegal drugs"),
-    "6": ("🎭 Impersonation", 4, "This account impersonates someone"),
-    "7": ("💬 Harassment", 8, "This account is bullying/harassing"),
-    "8": ("©️ Copyright", 12, "This account violates copyright"),
-}
-
 
 def insta_reason_kb():
     kb, row = [], []
@@ -1190,6 +1141,33 @@ def insta_reason_kb():
     kb.append([Button.inline("🔙", "menu_ig", style="primary")])
     return kb
 
+# ============ STATE ============
+USER_STATE = {}
+ACTIVE_OPS = {}
+REPORT_OPERATIONS = {}
+RUNNING_TASKS = {}
+
+def cancel_user_task(uid):
+    t = RUNNING_TASKS.pop(uid, None)
+    if t and not t.done():
+        t.cancel()
+    ACTIVE_OPS[uid] = False
+
+def gen_op_id():
+    return str(random.randint(100000, 999999))
+
+def parse_ig_credentials(text):
+    creds = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or ":" not in line:
+            continue
+        parts = line.split(":", 1)
+        u = parts[0].strip().lstrip("@")
+        p = parts[1].strip()
+        if u and p:
+            creds.append((u, p))
+    return creds
 
 async def send_log(bot, text):
     if not LOG_CHAT_ID:
@@ -1199,10 +1177,13 @@ async def send_log(bot, text):
     except Exception as e:
         logger.error(f"log err: {e}")
 
-
 # ============ START ============
 async def start_handler(event):
     uid = event.sender_id
+    USER_STATE.pop(uid, None)
+    ACTIVE_OPS.pop(uid, None)
+    cancel_user_task(uid)
+
     if db_is_blocked(uid):
         await event.reply("🚫 بلاک هستید" if db_get_lang(uid) == "fa" else "🚫 You are blocked")
         return
@@ -1224,14 +1205,12 @@ async def start_handler(event):
         buttons=main_menu_keyboard(uid)
     )
 
-
 # ============ CALLBACK ============
 async def callback_handler(event):
     data = event.data.decode('utf-8')
     uid = event.sender_id
     lang = db_get_lang(uid) or "fa"
 
-    # ---- زبان ----
     if data in ("lang_fa", "lang_en", "set_lang_fa", "set_lang_en"):
         l = "fa" if data.endswith("fa") else "en"
         db_set_lang(uid, l)
@@ -1244,7 +1223,6 @@ async def callback_handler(event):
             Button.inline("English", "set_lang_en", style="primary")]])
         return
 
-    # ---- پشتیبانی / بازگشت (بدون گیت) ----
     if data == "support_menu":
         await event.edit(
             "🎧 **پشتیبانی**\n\n"
@@ -1275,11 +1253,11 @@ async def callback_handler(event):
     if data == "back_main":
         USER_STATE.pop(uid, None)
         ACTIVE_OPS.pop(uid, None)
+        cancel_user_task(uid)
         await event.edit("✅ منوی اصلی" if lang == "fa" else "✅ Main Menu",
                          buttons=main_menu_keyboard(uid))
         return
 
-    # ---- گیت اشتراک ----
     if not has_subscription(uid):
         await event.answer("⛔ اشتراک ندارید! با پشتیبانی تماس بگیرید.", alert=True)
         await event.edit("⛔ **دسترسی محدود**\n\n" + no_sub_message(),
@@ -1290,19 +1268,16 @@ async def callback_handler(event):
         await event.answer("⛔ دسترسی ندارید", alert=True)
         return
 
-    # ---- منوی ایمیل ----
     if data == "menu_email":
         await event.edit("📧 **ایمیل ریپورتر**" if lang == "fa" else "📧 **Email Reporter**",
                          buttons=email_menu_keyboard(uid))
         return
 
-    # ---- منوی تلگرام ----
     if data == "menu_telegram":
         await event.edit("🚫 **تلگرام ریپورتر**" if lang == "fa" else "🚫 **Telegram Reporter**",
                          buttons=telegram_menu_keyboard(uid))
         return
 
-    # ---- منوی IG ----
     if data == "menu_ig":
         if not INSTAGRAPI_OK:
             await event.answer("instagrapi نصب نیست", alert=True)
@@ -1311,7 +1286,6 @@ async def callback_handler(event):
                          buttons=ig_services_menu_keyboard(uid))
         return
 
-    # ---- IG سرویس‌ها ----
     if data.startswith("ig_srv_"):
         await ig_service_callback(event, data, uid, lang)
         return
@@ -1356,12 +1330,19 @@ async def callback_handler(event):
         await _ig_del_menu(event, uid)
         return
 
-    # ---- TG سرویس ----
     if data.startswith("tg_"):
         await telegram_callback(event, data, uid, lang)
         return
 
-    # ---- پنل مالک ----
+    if data == "my_stats":
+        s = db_get_stats()
+        await event.edit(f"📊 آمار شما\n\n📱 TG: {len(db_get_tg_accounts(uid))}\n"
+                         f"📸 IG: {len(db_get_insta_accounts())}\n"
+                         f"✅ کل: {s.get('total_reports', 0)}\n"
+                         f"🚀 عملیات: {s.get('total_operations', 0)}",
+                         buttons=[[Button.inline("🔙", "back_main", style="primary")]])
+        return
+
     if data == "owner_panel" and is_owner(uid):
         await event.edit("👑 پنل مالک" if lang == "fa" else "👑 Owner Panel",
                          buttons=owner_panel_keyboard(uid))
@@ -1390,12 +1371,12 @@ async def callback_handler(event):
     if data == "cancel_operation":
         ACTIVE_OPS[uid] = False
         USER_STATE.pop(uid, None)
+        cancel_user_task(uid)
         await event.answer("🛑 لغو شد" if lang == "fa" else "🛑 Cancelled", alert=True)
         await event.edit("🛑 لغو" if lang == "fa" else "🛑 Cancelled",
                          buttons=[[Button.inline("🔙", "back_main", style="primary")]])
         return
 
-    # ---- پشتیبانی owner ----
     if data.startswith("sup_block_"):
         if not is_owner(uid):
             await event.answer("⛔ Unauthorized", alert=True)
@@ -1420,7 +1401,6 @@ async def callback_handler(event):
 
     await event.answer("؟")
 
-
 # ============ IG SERVICE CALLBACKS ============
 IG_SERVICE_MAP = {
     "ig_srv_view": ("view", "👁 ویو", "username"),
@@ -1433,7 +1413,6 @@ IG_SERVICE_MAP = {
     "ig_srv_report_profile": ("report_profile", "👤 ریپورت پروفایل", "username"),
 }
 
-
 async def ig_service_callback(event, data, uid, lang):
     if data not in IG_SERVICE_MAP:
         await event.answer("؟")
@@ -1441,7 +1420,7 @@ async def ig_service_callback(event, data, uid, lang):
     action, label, target_type = IG_SERVICE_MAP[data]
     accs = db_get_insta_accounts()
     if not accs:
-        await event.answer("❌ اکانت IG ندارید. اول اضافه کنید" if lang == "fa" else "❌ No IG accounts. Add first", alert=True)
+        await event.answer("❌ اکانت IG ندارید. اول اضافه کنید", alert=True)
         return
     USER_STATE[uid] = {"section": "ig_service", "action": action, "label": label,
                        "target_type": target_type, "step": "select_account"}
@@ -1449,13 +1428,11 @@ async def ig_service_callback(event, data, uid, lang):
         f"{label}\n\n👥 انتخاب اکانت:",
         buttons=ig_account_select_keyboard(uid, action))
 
-
 async def ig_pick_callback(event, data, uid, lang):
     state = USER_STATE.get(uid)
     if not state or state.get("section") != "ig_service":
         await event.answer("منقضی", alert=True)
         return
-    # ig_pick_<action>_<username>
     parts = data.split("_", 3)
     if len(parts) < 4:
         await event.answer("؟")
@@ -1480,13 +1457,11 @@ async def ig_pick_callback(event, data, uid, lang):
         await event.edit("🔗 لینک پست هدف:")
     return
 
-
 async def ig_count_callback(event, data, uid, lang):
     state = USER_STATE.get(uid)
     if not state or state.get("section") != "ig_service":
         await event.answer("منقضی", alert=True)
         return
-    # ig_cnt_<action>_<n>
     parts = data.split("_", 3)
     if len(parts) < 4:
         await event.answer("؟")
@@ -1500,17 +1475,13 @@ async def ig_count_callback(event, data, uid, lang):
     if action == "comments":
         state["step"] = "comments_text"
         await event.edit("💬 کامنت‌ها را خط به خط بفرستید:")
-    elif action == "report_profile":
-        state["step"] = "reason"
-        await event.edit("📝 دلیل:", buttons=insta_reason_kb())
-    elif action == "report_post":
+    elif action in ("report_profile", "report_post"):
         state["step"] = "reason"
         await event.edit("📝 دلیل:", buttons=insta_reason_kb())
     else:
         await run_ig_service(event, state, uid, lang)
         USER_STATE.pop(uid, None)
     return
-
 
 async def ig_reason_callback(event, data, uid, lang):
     state = USER_STATE.get(uid)
@@ -1526,8 +1497,6 @@ async def ig_reason_callback(event, data, uid, lang):
     USER_STATE.pop(uid, None)
     return
 
-
-# ============ IG RUNNER ============
 async def run_ig_service(event, state, uid, lang):
     action = state["action"]
     label = state["label"]
@@ -1599,8 +1568,6 @@ async def run_ig_service(event, state, uid, lang):
     await send_log(event.client, f"📸 IG {action} | uid={uid} | {target} | ✅{total_ok} ❌{total_fail}")
     ACTIVE_OPS[uid] = False
 
-
-# ============ IG LIST/DEL ============
 async def _ig_list(event, uid):
     accs = db_get_insta_accounts()
     if not accs:
@@ -1622,7 +1589,6 @@ async def _ig_list(event, uid):
         [Button.inline("🔙", "menu_ig", style="primary")]
     ])
 
-
 async def _ig_del_menu(event, uid):
     accs = db_get_insta_accounts()
     if not accs:
@@ -1631,11 +1597,10 @@ async def _ig_del_menu(event, uid):
     kb = [[Button.inline(f"🗑 @{u}", f"ig_delacc_{u}", style="danger")] for u in list(accs.keys())[:30]]
     kb.append([Button.inline("🔙", "menu_ig", style="primary")])
     await event.edit("حذف اکانت IG:", buttons=kb)
-    # ============ MESSAGE HANDLER ============
 
+# ============ MESSAGE HANDLER ============
 async def message_handler(event):
     if event.text and event.text.startswith("/"):
-        # فقط /start رو start_handler می‌گیره
         return
 
     uid = event.sender_id
@@ -1646,7 +1611,6 @@ async def message_handler(event):
     if not state:
         return
 
-    # ---- پشتیبانی (بدون نیاز به ادمین) ----
     if state.get("section") == "support" and state.get("step") == "waiting_message":
         if not text:
             await event.reply("❌ متن خالی است")
@@ -1660,7 +1624,6 @@ async def message_handler(event):
         )
         return
 
-    # ---- پاسخ پشتیبانی از طرف مالک ----
     if state.get("action") == "reply_user" and state.get("step") == "waiting_reply":
         target = state.get("target_user")
         if target and text:
@@ -1672,12 +1635,10 @@ async def message_handler(event):
         USER_STATE.pop(uid, None)
         return
 
-    # ---- گیت ادمین ----
     if not (is_owner(uid) or db_is_admin(uid)):
         USER_STATE.pop(uid, None)
         return
 
-    # ---- افزودن ادمین ----
     if state.get("action") == "add_admin" and state.get("step") == "waiting_user_id":
         if not text.isdigit():
             await event.reply("❌ آیدی عددی وارد کنید")
@@ -1687,7 +1648,6 @@ async def message_handler(event):
         await event.reply("⏰ مدت ادمین:", buttons=admin_duration_keyboard(lang))
         return
 
-    # ---- تمدید ادمین ----
     if state.get("action") == "extend_admin" and state.get("step") == "waiting_user_id":
         if not text.isdigit():
             await event.reply("❌ آیدی عددی وارد کنید")
@@ -1703,11 +1663,9 @@ async def message_handler(event):
         await event.reply("📅 مدت تمدید:", buttons=extend_duration_keyboard(lang))
         return
 
-    # ---- IG add (credential text or file) ----
     if state.get("section") == "ig_add":
         if state.get("step") == "creds":
             creds = parse_ig_credentials(text)
-            # اگه فایل آپلود شده باشه
             if hasattr(event, "document") and event.document:
                 try:
                     raw = await event.download_media(bytes)
@@ -1719,26 +1677,69 @@ async def message_handler(event):
             if not creds:
                 await event.reply("❌ فرمت اشتباه. `username:password` خط به خط.")
                 return
-            await event.reply(f"⏳ لوگین {len(creds)} اکانت...")
+
+            total = len(creds)
+            status_msg = await event.reply(
+                f"⏳ شروع لوگین موازی {total} اکانت...\n"
+                "برای لغو /start بزن."
+            )
+            USER_STATE.pop(uid, None)
+
+            sem = asyncio.Semaphore(10)
             loop = asyncio.get_event_loop()
             ok_list = []
             fail_list = []
-            for (u, p) in creds:
-                cl, err = await loop.run_in_executor(None, insta_login_blocking, u, p)
-                if err:
-                    fail_list.append(f"{u}: {err}")
-                else:
-                    ok_list.append(u)
+            done = 0
+            lock = asyncio.Lock()
+
+            async def worker(u, p):
+                nonlocal done
+                async with sem:
+                    try:
+                        cl, err = await asyncio.wait_for(
+                            loop.run_in_executor(None, insta_login_blocking, u, p),
+                            timeout=45
+                        )
+                    except asyncio.TimeoutError:
+                        err = "تایم‌اوت"
+                    except Exception as e:
+                        err = str(e)[:80]
+                    async with lock:
+                        done += 1
+                        if err:
+                            fail_list.append(f"{u}: {err}")
+                        else:
+                            ok_list.append(u)
+                        if done % 25 == 0 or done == total:
+                            pct = int(done * 100 / total)
+                            try:
+                                await status_msg.edit(
+                                    f"⏳ لوگین IG\n"
+                                    f"📊 {done}/{total} ({pct}%)\n"
+                                    f"✅ {len(ok_list)} | ❌ {len(fail_list)}"
+                                )
+                            except Exception:
+                                pass
+
+            task = asyncio.create_task(asyncio.gather(*[worker(u, p) for (u, p) in creds]))
+            RUNNING_TASKS[uid] = task
+            try:
+                await task
+            except asyncio.CancelledError:
+                await event.reply("🛑 عملیات لغو شد")
+                return
+
             txt = f"✅ لوگین شد: {len(ok_list)}\n❌ ناموفق: {len(fail_list)}"
             if ok_list:
                 txt += "\n\n" + "\n".join("✅ " + x for x in ok_list[:10])
             if fail_list:
                 txt += "\n\n" + "\n".join("❌ " + x for x in fail_list[:10])
-            await event.reply(txt)
-            USER_STATE.pop(uid, None)
+            try:
+                await status_msg.edit(txt)
+            except Exception:
+                await event.reply(txt)
             return
 
-    # ---- IG service target / comments / count ----
     if state.get("section") == "ig_service":
         step = state.get("step")
         action = state.get("action")
@@ -1783,12 +1784,10 @@ async def message_handler(event):
                 USER_STATE.pop(uid, None)
             return
 
-    # ---- Telegram ----
     if state.get("section") == "telegram":
         await telegram_message_handler(event, state, text, uid, lang)
         return
 
-    # ---- Owner / Email ----
     if state.get("section") == "owner":
         await owner_message_handler(event, state, text, uid, lang)
         return
@@ -1798,7 +1797,6 @@ async def message_handler(event):
         return
 
     await event.reply("؟")
-
 
 # ============ TELEGRAM CALLBACKS ============
 async def telegram_callback(event, data, uid, lang):
@@ -1830,12 +1828,14 @@ async def telegram_callback(event, data, uid, lang):
             USER_STATE[uid] = {"section": "telegram", "step": "select_admin"}
             await event.edit("🆔 آیدی عددی ادمین مقصد را وارد کنید (یا 0 برای خودتان)")
         else:
-            USER_STATE[uid] = {"section": "telegram", "step": "api_id", "target_admin": uid}
-            await event.edit("🆔 API ID:")
+            USER_STATE[uid] = {"section": "telegram", "step": "phone", "target_admin": uid,
+                               "api_id": API_ID, "api_hash": API_HASH}
+            await event.edit("📱 شماره با + :")
         return
 
     if data == "tg_list_all":
         accounts = db_get_tg_accounts(uid)
+        logger.info(f"tg_list_all uid={uid} accounts_count={len(accounts)}")
         if not accounts:
             await event.edit("📭 اکانتی ندارید", buttons=[[Button.inline("🔙", "menu_telegram", style="primary")]])
             return
@@ -1888,7 +1888,6 @@ async def telegram_callback(event, data, uid, lang):
 
     await event.answer("؟")
 
-
 # ============ TELEGRAM MESSAGE HANDLER ============
 async def telegram_message_handler(event, state, text, uid, lang):
     step = state.get("step")
@@ -1905,21 +1904,20 @@ async def telegram_message_handler(event, state, text, uid, lang):
             await event.reply("❌ آیدی نامعتبر")
             return
         state["target_admin"] = target
-        state["step"] = "api_id"
-        await event.reply("🆔 API ID:")
+        state["api_id"] = API_ID
+        state["api_hash"] = API_HASH
+        state["step"] = "phone"
+        await event.reply("📱 شماره با + :")
         return
 
     if step == "api_id":
-        if not text.isdigit():
-            await event.reply("❌ عدد")
-            return
-        state["api_id"] = int(text)
-        state["step"] = "api_hash"
-        await event.reply("🔑 API HASH:")
+        state["api_id"] = API_ID
+        state["step"] = "phone"
+        await event.reply("📱 شماره با + :")
         return
 
     if step == "api_hash":
-        state["api_hash"] = text.strip()
+        state["api_hash"] = API_HASH
         state["step"] = "phone"
         await event.reply("📱 شماره با + :")
         return
@@ -1929,10 +1927,12 @@ async def telegram_message_handler(event, state, text, uid, lang):
             await event.reply("❌ با +")
             return
         phone = text.strip()
-        target = state.get("target_admin", uid)
+        target = state.get("target_admin") or uid
+        aid = state.get("api_id") or API_ID
+        ah = state.get("api_hash") or API_HASH
         sf = session_path(target, phone)
         try:
-            client = TelegramClient(sf, state["api_id"], state["api_hash"])
+            client = TelegramClient(sf, aid, ah)
             await client.connect()
             await client.send_code_request(phone)
             state["phone"] = phone
@@ -1950,16 +1950,18 @@ async def telegram_message_handler(event, state, text, uid, lang):
         if not client or not phone:
             USER_STATE.pop(uid, None)
             return
+        target = state.get("target_admin") or uid
+        aid = state.get("api_id") or API_ID
+        ah = state.get("api_hash") or API_HASH
         try:
             await client.sign_in(phone, text.strip())
             me = await client.get_me()
-            await client.disconnect()
-            target = state.get("target_admin", uid)
             sf = session_path(target, phone)
-            db_add_tg_account(target, phone, sf, state["api_id"], state["api_hash"],
+            db_add_tg_account(target, phone, sf, aid, ah,
                               name=((me.first_name or "") + " " + (me.last_name or "")).strip(),
                               username=me.username or "", tg_user_id=str(me.id))
             save_tg_session_to_supabase(target, phone, sf)
+            await client.disconnect()
             await event.reply(f"✅ {me.first_name} | {me.id}\n☁️ سشن ذخیره شد")
             USER_STATE.pop(uid, None)
         except errors.SessionPasswordNeededError:
@@ -1983,16 +1985,18 @@ async def telegram_message_handler(event, state, text, uid, lang):
         if not client:
             USER_STATE.pop(uid, None)
             return
+        target = state.get("target_admin") or uid
+        aid = state.get("api_id") or API_ID
+        ah = state.get("api_hash") or API_HASH
         try:
             await client.sign_in(password=text.strip())
             me = await client.get_me()
-            await client.disconnect()
-            target = state.get("target_admin", uid)
             sf = session_path(target, phone)
-            db_add_tg_account(target, phone, sf, state["api_id"], state["api_hash"],
+            db_add_tg_account(target, phone, sf, aid, ah,
                               name=((me.first_name or "") + " " + (me.last_name or "")).strip(),
                               username=me.username or "", tg_user_id=str(me.id))
             save_tg_session_to_supabase(target, phone, sf)
+            await client.disconnect()
             await event.reply(f"✅ {me.first_name} | {me.id}\n☁️ سشن ذخیره شد")
         except Exception as e:
             await event.reply(f"❌ {e}")
@@ -2046,14 +2050,13 @@ async def telegram_message_handler(event, state, text, uid, lang):
 
     if step == "custom_reason":
         reason_key = state.get("reason_key", "1")
-        msg = REPORT_REASONS[reason_key][2] if text.strip() == "/skip" else text.strip()
+        msg = TG_CHANNEL_REASONS[reason_key][2] if text.strip() == "/skip" else text.strip()
         state["custom_reason"] = msg
         state["step"] = "delay_time"
         await event.reply("⏱ تاخیر بین ریپورت‌ها؟ (1-10)")
         return
 
-
-# ============ TG JOIN BUTTON ============
+# ============ JOIN CALLBACK ============
 async def join_callback(event):
     data = event.data.decode()
     uid = event.sender_id
@@ -2062,8 +2065,156 @@ async def join_callback(event):
         await event.answer("منقضی", alert=True)
         return
     state["should_join"] = (data == "join_yes")
-    await event.edit("📝 دلیل:", buttons=reason_keyboard())
+    if state.get("reason_key") and state.get("count_per_account"):
+        state["step"] = "custom_reason"
+        await event.edit("📝 متن دلخواه (یا /skip):")
+    else:
+        await event.edit("📝 دلیل:", buttons=reason_keyboard())
 
+# ============ TG OPERATION RUNNER ============
+async def _do_tg_report_one(sf, aid, ah, target, reason_obj, msg, count, uid, do_join, op_type, msg_id=None):
+    ok = 0
+    fail = 0
+    last_err = None
+    s = get_settings()
+    try:
+        dmin = max(0.0, float(s.get("report_delay_min", 0.3)))
+        dmax = max(dmin, float(s.get("report_delay_max", 1.0)))
+    except Exception:
+        dmin, dmax = 0.3, 1.0
+
+    client = TelegramClient(sf, aid, ah)
+    try:
+        await client.connect()
+        if not await client.is_user_authorized():
+            await client.disconnect()
+            return 0, count, "سشن منقضی"
+
+        try:
+            entity = await client.get_entity(target)
+        except Exception:
+            try:
+                entity = await client.get_entity("@" + target.lstrip("@"))
+            except Exception:
+                await client.disconnect()
+                return 0, count, "هدف پیدا نشد"
+
+        if do_join and op_type in ("report", "report_post"):
+            try:
+                await client(JoinChannelRequest(entity))
+                await asyncio.sleep(random.uniform(0.5, 1.5))
+            except errors.UserAlreadyParticipantError:
+                pass
+            except Exception:
+                pass
+
+        input_peer = await client.get_input_entity(entity)
+
+        for i in range(int(count)):
+            if ACTIVE_OPS.get(uid) is False:
+                break
+            try:
+                if op_type == "report_post" and msg_id:
+                    await client(functions.messages.ReportRequest(
+                        peer=input_peer, id=[msg_id], reason=reason_obj, message=msg))
+                else:
+                    await client(ReportPeerRequest(peer=input_peer, reason=reason_obj, message=msg))
+                ok += 1
+            except errors.FloodWaitError as e:
+                await asyncio.sleep(min(e.seconds, 30))
+                try:
+                    await client(ReportPeerRequest(peer=input_peer, reason=reason_obj, message=msg))
+                    ok += 1
+                except Exception as e2:
+                    fail += 1
+                    last_err = str(e2)[:80]
+            except errors.ChatAdminRequiredError:
+                fail += 1
+                last_err = "ادمین لازم"
+                break
+            except errors.PeerIdInvalidError:
+                fail += 1
+                last_err = "PeerIdInvalid"
+                break
+            except Exception as e:
+                fail += 1
+                last_err = str(e)[:80]
+            if i < int(count) - 1:
+                await asyncio.sleep(random.uniform(dmin, dmax))
+        await client.disconnect()
+    except Exception as e:
+        fail += int(count)
+        last_err = str(e)[:80]
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+    return ok, fail, last_err
+
+async def run_tg_operation(event, state, uid, lang):
+    accounts = state.get("selected_accounts", [])
+    target = state.get("target", "")
+    reason_key = state.get("reason_key", "1")
+    count_per = state.get("count_per_account", 1)
+    do_join = state.get("should_join", False)
+    custom_msg = state.get("custom_reason") or TG_CHANNEL_REASONS[reason_key][2]
+    op_type = state.get("type", "report")
+    msg_id = None
+    if op_type == "report_post" and "/" in target:
+        parts = target.replace("https://t.me/", "").replace("t.me/", "").split("/")
+        if len(parts) >= 2 and parts[-1].isdigit():
+            target = "@" + parts[0]
+            msg_id = int(parts[-1])
+
+    reason_name = TG_CHANNEL_REASONS[reason_key][0]
+    _, reason_obj, _ = TG_CHANNEL_REASONS[reason_key]
+
+    ACTIVE_OPS[uid] = True
+    await event.reply(
+        f"🚀 شروع\n🎯 {target}\n📝 {reason_name}\n👥 {len(accounts)} × {count_per}",
+        buttons=cancel_keyboard(lang))
+
+    total_ok = 0
+    total_fail = 0
+    errs = []
+    lock = asyncio.Lock()
+
+    async def worker(acc):
+        nonlocal total_ok, total_fail
+        if ACTIVE_OPS.get(uid) is False:
+            return
+        phone = acc.get("phone", "?")
+        sf = acc.get("session_file") or session_path(uid, phone)
+        if not os.path.exists(sf):
+            restore_tg_session_from_supabase(uid, phone, sf)
+        if not os.path.exists(sf):
+            async with lock:
+                total_fail += count_per
+                errs.append(f"{phone}: سشن نیست")
+            return
+        aid = acc.get("api_id") or API_ID
+        ah = acc.get("api_hash") or API_HASH
+        ok, fail, err = await _do_tg_report_one(sf, aid, ah, target, reason_obj, custom_msg,
+                                                count_per, uid, do_join, op_type, msg_id)
+        save_tg_session_to_supabase(uid, phone, sf)
+        async with lock:
+            total_ok += ok
+            total_fail += fail
+            if err:
+                errs.append(f"{phone}: {err}")
+
+    await asyncio.gather(*[worker(a) for a in accounts])
+
+    db_inc_reports(total_ok)
+    db_inc_operations()
+    db_log_operation(uid, op_type, target, total_ok, total_fail)
+
+    result = f"📊 پایان\n🎯 {target}\n📝 {reason_name}\n✅ {total_ok}\n❌ {total_fail}"
+    if errs:
+        result += "\n\n⚠️ " + " | ".join(errs[:3])
+    await event.reply(result)
+    await send_log(event.client, f"📢 {op_type} | uid={uid} | {target} | ✅{total_ok} ❌{total_fail}")
+    ACTIVE_OPS[uid] = False
 
 # ============ OWNER CALLBACKS ============
 async def owner_callback(event, data, uid, lang):
@@ -2099,8 +2250,12 @@ async def owner_callback(event, data, uid, lang):
         return
 
     if data == "owner_blocked_list":
-        # TODO: read blocked users
-        await event.edit("⚠️ لیست بلاک‌شده‌ها", buttons=[[Button.inline("🔙", "owner_panel", style="primary")]])
+        blocked = db_get_blocked_users()
+        if not blocked:
+            await event.edit("📭", buttons=[[Button.inline("🔙", "owner_panel", style="primary")]])
+            return
+        txt = "⚠️ بلاک‌شده‌ها:\n\n" + "\n".join(f"• `{u}`" for u in blocked[:30])
+        await event.edit(txt, buttons=[[Button.inline("🔙", "owner_panel", style="primary")]])
         return
 
     if data == "owner_add_admin":
@@ -2278,7 +2433,6 @@ async def owner_callback(event, data, uid, lang):
 
     await event.answer("؟")
 
-
 async def adm_callback(event, data, uid, lang):
     if not is_owner(uid):
         await event.answer("فقط مالک", alert=True)
@@ -2301,7 +2455,6 @@ async def adm_callback(event, data, uid, lang):
     await event.edit(f"✅ ادمین `{target}` تا {exp.strftime('%Y-%m-%d %H:%M')}",
                      buttons=[[Button.inline("🔙", "owner_panel", style="primary")]])
     USER_STATE.pop(uid, None)
-
 
 async def ext_callback(event, data, uid, lang):
     if not is_owner(uid):
@@ -2339,7 +2492,6 @@ async def ext_callback(event, data, uid, lang):
                      buttons=[[Button.inline("🔙", "owner_panel", style="primary")]])
     USER_STATE.pop(uid, None)
 
-
 async def sub_callback(event, data, uid, lang):
     if not is_owner(uid):
         await event.answer("فقط مالک", alert=True)
@@ -2373,8 +2525,6 @@ async def sub_callback(event, data, uid, lang):
     except Exception:
         pass
 
-
-# ============ OWNER MESSAGE HANDLER ============
 async def owner_message_handler(event, state, text, uid, lang):
     step = state.get("step")
 
@@ -2485,8 +2635,7 @@ async def owner_message_handler(event, state, text, uid, lang):
         USER_STATE.pop(uid, None)
         return
 
-
-# ============ EMAIL CALLBACKS (SMTP) ============
+# ============ EMAIL CALLBACKS ============
 async def email_callback(event, data, uid, lang):
     smtp_list = db_get_smtp(uid)
 
@@ -2588,7 +2737,6 @@ async def email_callback(event, data, uid, lang):
         return
 
     await event.answer("؟")
-
 
 async def email_message_handler(event, state, text, uid, lang):
     flow = state.get("flow")
@@ -2707,7 +2855,6 @@ async def email_message_handler(event, state, text, uid, lang):
 
     if step == "add_recipient":
         added = 0
-        dup = 0
         for line in text.splitlines():
             em = line.strip()
             if not em or "@" not in em:
@@ -2718,159 +2865,11 @@ async def email_message_handler(event, state, text, uid, lang):
         USER_STATE.pop(uid, None)
         return
 
-
-# ============ TG OPERATION RUNNER ============
-async def _do_tg_report_one(sf, aid, ah, target, reason_obj, msg, count, uid, do_join, op_type, msg_id=None):
-    ok = 0
-    fail = 0
-    last_err = None
-    s = get_settings()
-    try:
-        dmin = max(0.0, float(s.get("report_delay_min", 0.3)))
-        dmax = max(dmin, float(s.get("report_delay_max", 1.0)))
-    except Exception:
-        dmin, dmax = 0.3, 1.0
-
-    client = TelegramClient(sf, aid, ah)
-    try:
-        await client.connect()
-        if not await client.is_user_authorized():
-            await client.disconnect()
-            return 0, count, "سشن منقضی"
-
-        try:
-            entity = await client.get_entity(target)
-        except Exception:
-            try:
-                entity = await client.get_entity("@" + target.lstrip("@"))
-            except Exception:
-                await client.disconnect()
-                return 0, count, "هدف پیدا نشد"
-
-        if do_join and op_type in ("report", "report_post"):
-            try:
-                await client(JoinChannelRequest(entity))
-                await asyncio.sleep(random.uniform(0.5, 1.5))
-            except errors.UserAlreadyParticipantError:
-                pass
-            except Exception:
-                pass
-
-        input_peer = await client.get_input_entity(entity)
-
-        for i in range(int(count)):
-            if ACTIVE_OPS.get(uid) is False:
-                break
-            try:
-                if op_type == "report_post" and msg_id:
-                    await client(functions.messages.ReportRequest(
-                        peer=input_peer, id=[msg_id], reason=reason_obj, message=msg))
-                else:
-                    await client(ReportPeerRequest(peer=input_peer, reason=reason_obj, message=msg))
-                ok += 1
-            except errors.FloodWaitError as e:
-                await asyncio.sleep(min(e.seconds, 30))
-                try:
-                    await client(ReportPeerRequest(peer=input_peer, reason=reason_obj, message=msg))
-                    ok += 1
-                except Exception as e2:
-                    fail += 1
-                    last_err = str(e2)[:80]
-            except errors.ChatAdminRequiredError:
-                fail += 1
-                last_err = "ادمین لازم"
-                break
-            except errors.PeerIdInvalidError:
-                fail += 1
-                last_err = "PeerIdInvalid"
-                break
-            except Exception as e:
-                fail += 1
-                last_err = str(e)[:80]
-            if i < int(count) - 1:
-                await asyncio.sleep(random.uniform(dmin, dmax))
-        await client.disconnect()
-    except Exception as e:
-        fail += int(count)
-        last_err = str(e)[:80]
-        try:
-            await client.disconnect()
-        except Exception:
-            pass
-    return ok, fail, last_err
-
-
-async def run_tg_operation(event, state, uid, lang):
-    accounts = state.get("selected_accounts", [])
-    target = state.get("target", "")
-    reason_key = state.get("reason_key", "1")
-    count_per = state.get("count_per_account", 1)
-    do_join = state.get("should_join", False)
-    custom_msg = state.get("custom_reason") or REPORT_REASONS[reason_key][2]
-    op_type = state.get("type", "report")
-    msg_id = None
-    if op_type == "report_post" and "/" in target:
-        parts = target.replace("https://t.me/", "").replace("t.me/", "").split("/")
-        if len(parts) >= 2 and parts[-1].isdigit():
-            target = "@" + parts[0]
-            msg_id = int(parts[-1])
-
-    reason_name = REPORT_REASONS[reason_key][0]
-    _, reason_obj, _ = REPORT_REASONS[reason_key]
-
-    ACTIVE_OPS[uid] = True
-    await event.reply(
-        f"🚀 شروع\n🎯 {target}\n📝 {reason_name}\n👥 {len(accounts)} × {count_per}",
-        buttons=cancel_keyboard(lang))
-
-    total_ok = 0
-    total_fail = 0
-    errs = []
-    lock = asyncio.Lock()
-
-    async def worker(acc):
-        nonlocal total_ok, total_fail
-        if ACTIVE_OPS.get(uid) is False:
-            return
-        phone = acc.get("phone", "?")
-        sf = acc.get("session_file") or session_path(uid, phone)
-        if not os.path.exists(sf):
-            restore_tg_session_from_supabase(uid, phone, sf)
-        if not os.path.exists(sf):
-            async with lock:
-                total_fail += count_per
-                errs.append(f"{phone}: سشن نیست")
-            return
-        aid = acc.get("api_id") or API_ID
-        ah = acc.get("api_hash") or API_HASH
-        ok, fail, err = await _do_tg_report_one(sf, aid, ah, target, reason_obj, custom_msg,
-                                                count_per, uid, do_join, op_type, msg_id)
-        save_tg_session_to_supabase(uid, phone, sf)
-        async with lock:
-            total_ok += ok
-            total_fail += fail
-            if err:
-                errs.append(f"{phone}: {err}")
-
-    await asyncio.gather(*[worker(a) for a in accounts])
-
-    db_inc_reports(total_ok)
-    db_inc_operations()
-    db_log_operation(uid, op_type, target, total_ok, total_fail)
-
-    result = f"📊 پایان\n🎯 {target}\n📝 {reason_name}\n✅ {total_ok}\n❌ {total_fail}"
-    if errs:
-        result += "\n\n⚠️ " + " | ".join(errs[:3])
-    await event.reply(result)
-    await send_log(event.client, f"📢 {op_type} | uid={uid} | {target} | ✅{total_ok} ❌{total_fail}")
-    ACTIVE_OPS[uid] = False
-
-
 # ============ MAIN ============
 async def main():
     bot = TelegramClient("bot_session", API_ID, API_HASH)
     await bot.start(bot_token=BOT_TOKEN)
-    logger.info("Bot started — combined Supabase + IG services + TG parallel")
+    logger.info("Bot started — combined Supabase + IG parallel login + TG parallel")
 
     bot.add_event_handler(start_handler, events.NewMessage(pattern=r"/start"))
     bot.add_event_handler(callback_handler, events.CallbackQuery())
@@ -2878,7 +2877,6 @@ async def main():
     bot.add_event_handler(message_handler,
                           events.NewMessage(func=lambda e: e.is_private and not (e.text or "").startswith("/")))
     await bot.run_until_disconnected()
-
 
 if __name__ == "__main__":
     asyncio.run(main())
